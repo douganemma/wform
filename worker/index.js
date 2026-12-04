@@ -288,6 +288,52 @@ export default {async fetch(req,env){
    return j({ok:true,message_id:messageId});
   }catch(error){console.error("WFORM_WHATSAPP_REPLY_ERROR",String(error?.message||error));return j({error:String(error?.message||error)},502)}
  }
+
+ if(p.startsWith("/api/admin/whatsapp/")){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_contacts(id TEXT PRIMARY KEY,phone TEXT NOT NULL UNIQUE,name TEXT DEFAULT '',labels TEXT DEFAULT '',notes TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+ }
+ if(p==="/api/admin/whatsapp/contacts"&&req.method==="GET")return j((await env.DB.prepare("SELECT * FROM wa_contacts ORDER BY name,phone").all()).results||[]);
+ if(p==="/api/admin/whatsapp/contacts"&&req.method==="POST"){
+  const b=await req.json(),phone=String(b.phone||"").replace(/[^0-9]/g,""),name=String(b.name||"").trim();
+  if(phone.length<7||phone.length>15)return j({error:"Enter a phone number with country code, digits only."},400);
+  await env.DB.prepare("INSERT INTO wa_contacts(id,phone,name,labels,notes) VALUES(?,?,?,?,?) ON CONFLICT(phone) DO UPDATE SET name=excluded.name,labels=excluded.labels,notes=excluded.notes,updated_at=datetime('now')").bind(uid(),phone,name,String(b.labels||""),String(b.notes||"")).run();
+  return j({ok:true});
+ }
+ const contactMatch=p.match(/^\/api\/admin\/whatsapp\/contacts\/([^/]+)$/);
+ if(contactMatch&&req.method==="DELETE"){await env.DB.prepare("DELETE FROM wa_contacts WHERE id=?").bind(decodeURIComponent(contactMatch[1])).run();return j({ok:true})}
+ if(p==="/api/admin/whatsapp/send"&&req.method==="POST"){
+  const b=await req.json(),phone=String(b.phone||"").replace(/[^0-9]/g,"");
+  if(phone.length<7||phone.length>15)return j({error:"Enter a valid international phone number."},400);
+  let payload,kind,body="";
+  if(b.template_name){
+   const name=String(b.template_name).trim(),lang=String(b.language||"en");
+   const components=Array.isArray(b.components)?b.components:[];
+   payload={type:"template",template:{name,language:{code:lang},...(components.length?{components}:{})}};kind="template";
+  }else{
+   body=String(b.body||"").trim();if(!body)return j({error:"Write a message or choose a template."},400);
+   payload={type:"text",text:{body}};kind="text";
+  }
+  try{const result=await send(env,phone,payload),mid=result?.messages?.[0]?.id||null;
+   await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,?,?,?,?)").bind(uid(),phone,kind,body||String(b.template_name),mid).run();
+   return j({ok:true,message_id:mid,accepted:true});
+  }catch(error){return j({error:String(error?.message||error)},502)}
+ }
+ if(p==="/api/admin/whatsapp/templates"&&req.method==="GET"){
+  if(!env.WA_BUSINESS_ACCOUNT_ID||!env.WA_ACCESS_TOKEN)return j({error:"WhatsApp Business Account settings are missing."},400);
+  const url="https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.WA_BUSINESS_ACCOUNT_ID+"/message_templates?fields=id,name,status,category,language,components&limit=100";
+  const r=await fetch(url,{headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN}}),d=await r.json();
+  if(!r.ok)return j({error:d.error?.message||"Could not retrieve WhatsApp templates."},502);
+  return j(d.data||[]);
+ }
+ if(p==="/api/admin/whatsapp/outbound"&&req.method==="GET")return j((await env.DB.prepare("SELECT * FROM wa_outbound_log ORDER BY created_at DESC LIMIT 200").all()).results||[]);
+ if(p==="/api/admin/whatsapp/ai-draft"&&req.method==="POST"){
+  if(!env.AI)return j({error:"Workers AI is not connected yet. Add the AI binding named AI to the Worker to enable reply drafting."},503);
+  const b=await req.json(),question=String(b.question||"").trim(),context=String(b.context||"").trim();
+  if(!question)return j({error:"Enter a customer question first."},400);
+  const result=await env.AI.run("@cf/meta/llama-3.1-8b-instruct",{messages:[{role:"system",content:"Draft a concise, helpful WhatsApp customer-service reply. Do not invent business policies, prices, or facts. If context is insufficient, say what needs confirmation. This is a draft for human approval; do not claim it was sent."},{role:"user",content:"Business information:\n"+context+"\n\nCustomer question:\n"+question}]});
+  return j({draft:result.response||result.output_text||""});
+ }
  if(p==="/api/admin/whatsapp/status")return j({configured:!!(env.WA_PHONE_NUMBER_ID&&env.WA_ACCESS_TOKEN&&env.WA_VERIFY_TOKEN&&env.META_APP_SECRET),webhook:"/webhooks/whatsapp"});
  return env.ASSETS ? env.ASSETS.fetch(req) : j({error:"Not found"},404)
  }catch(e){return j({error:e.message||"Server error"},500)}
