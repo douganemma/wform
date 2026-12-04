@@ -57,11 +57,12 @@ async function wa(req,env){
  if(!value)return new Response("EVENT_RECEIVED");
  for(const status of value.statuses||[]){
   await env.DB.prepare("INSERT INTO wa_delivery_events(id,message_id,status,recipient_id,event_timestamp,error_json) VALUES(?,?,?,?,?,?)").bind(uid(),status.id,status.status,status.recipient_id||null,status.timestamp||null,JSON.stringify(status.errors||[])).run();
+  try{await env.DB.prepare("UPDATE wa_outbound_log SET status=? WHERE meta_message_id=?").bind(status.status,status.id).run()}catch{}
  }
  for(const m of value.messages||[]){
   const phone=m.from;
   const interactive=m.interactive?.button_reply||m.interactive?.list_reply;
-  const text=String(m.text?.body||m.button?.text||interactive?.title||"").trim();
+  const text=String(m.text?.body||m.button?.text||interactive?.id||interactive?.title||m.image?.caption||m.video?.caption||m.document?.caption||m.type?.toUpperCase()||"").trim();
   const messageId=m.id;
   if(!phone||!text)continue;
   if(messageId&&await env.DB.prepare("SELECT id FROM wa_messages WHERE message_id=?").bind(messageId).first())continue;
@@ -307,17 +308,38 @@ export default {async fetch(req,env){
   if(phone.length<7||phone.length>15)return j({error:"Enter a valid international phone number."},400);
   let payload,kind,body="";
   if(b.template_name){
-   const name=String(b.template_name).trim(),lang=String(b.language||"en");
-   const components=Array.isArray(b.components)?b.components:[];
-   payload={type:"template",template:{name,language:{code:lang},...(components.length?{components}:{})}};kind="template";
+   const name=String(b.template_name).trim(),lang=String(b.language||"en"),components=Array.isArray(b.components)?b.components:[];
+   payload={type:"template",template:{name,language:{code:lang},...(components.length?{components}:{})}};kind="template";body=name;
+  }else if(b.payload&&typeof b.payload==="object"){
+   payload=b.payload;kind=String(payload.type||"custom");
+   const allowed=["text","interactive","image","video","audio","document","sticker","location","contacts","reaction","template"];
+   if(!allowed.includes(kind))return j({error:"Unsupported WhatsApp message type."},400);
+   if(kind==="interactive"){
+    const it=payload.interactive||{};
+    if(!["button","list","cta_url","flow","product","product_list"].includes(it.type))return j({error:"Unsupported interactive message type."},400);
+    if(it.type==="button"&&(it.action?.buttons||[]).length>3)return j({error:"Reply-button messages support up to 3 buttons."},400);
+    if(it.type==="list"&&(it.action?.sections||[]).reduce((n,x)=>n+(x.rows||[]).length,0)>10)return j({error:"List messages support up to 10 rows."},400);
+   }
+   body=String(payload.text?.body||payload.interactive?.body?.text||payload.image?.caption||payload.video?.caption||payload.document?.caption||"");
   }else{
-   body=String(b.body||"").trim();if(!body)return j({error:"Write a message or choose a template."},400);
+   body=String(b.body||"").trim();if(!body)return j({error:"Write a message or choose a message type."},400);
    payload={type:"text",text:{body}};kind="text";
   }
   try{const result=await send(env,phone,payload),mid=result?.messages?.[0]?.id||null;
-   await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,?,?,?,?)").bind(uid(),phone,kind,body||String(b.template_name),mid).run();
+   await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,?,?,?,?)").bind(uid(),phone,kind,body||String(b.template_name||""),mid).run();
    return j({ok:true,message_id:mid,accepted:true});
   }catch(error){return j({error:String(error?.message||error)},502)}
+ }
+ if(p==="/api/admin/whatsapp/media"&&req.method==="POST"){
+  const form=await req.formData(),file=form.get("file");
+  if(!file||typeof file.arrayBuffer!=="function"||!file.size)return j({error:"Choose a file to upload."},400);
+  if(file.size>16*1024*1024)return j({error:"Media upload is limited to 16 MB."},413);
+  const allowed=["image/jpeg","image/png","image/webp","video/mp4","audio/aac","audio/mp4","audio/mpeg","audio/amr","audio/ogg","application/pdf","application/msword","application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/vnd.ms-excel","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","text/plain"];
+  if(!allowed.includes(file.type))return j({error:"This file type is not supported by WhatsApp media upload."},415);
+  const data=new FormData();data.append("messaging_product","whatsapp");data.append("file",file,file.name);
+  const r=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.WA_PHONE_NUMBER_ID+"/media",{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN},body:data});
+  const d=await r.json();if(!r.ok)return j({error:d.error?.message||"Media upload failed."},502);
+  return j({id:d.id,mime_type:file.type,file_name:file.name});
  }
  if(p==="/api/admin/whatsapp/templates"&&req.method==="GET"){
   if(!env.WA_BUSINESS_ACCOUNT_ID||!env.WA_ACCESS_TOKEN)return j({error:"WhatsApp Business Account settings are missing."},400);
