@@ -30,15 +30,20 @@ Save each secret and redeploy the Worker if Cloudflare prompts you.
 
 **Do not add these as secrets:** `WA_PHONE_NUMBER_ID`, `WA_BUSINESS_ACCOUNT_ID`, and `META_APP_ID` are identifiers already configured as non-secret Worker variables in `wrangler.jsonc`.
 
-## Configure Cloudflare Access for the admin API
+## Configure native W-Form administrator login
 
-1. In Cloudflare Zero Trust, create an Access application for the W-Form hostname.
-2. Protect only the admin API path `/api/admin/*`. Keep `/webhooks/whatsapp` and public registration routes outside the Access login requirement so Meta and registrants can reach them.
-3. Add an allow policy for your administrator email address.
-4. In **Workers & Pages → w-form-api → Settings → Variables and Secrets**, add these as **Plaintext variables**:
-   - `ACCESS_TEAM_DOMAIN` — your Zero Trust team domain, without `https://` (example format: `your-team.cloudflareaccess.com`).
-   - `ACCESS_AUD` — the Access application's AUD tag.
-5. Redeploy after adding the variables.
+W-Form now uses its own email/password session for admin API requests. Before disabling the old Cloudflare Access application, add these **Worker secrets** in Cloudflare Dashboard → Workers & Pages → w-form-api → Settings → Variables and Secrets:
+
+- `ADMIN_EMAIL` — the initial administrator email address.
+- `ADMIN_PASSWORD` — a strong, unique initial administrator password (at least 14 characters recommended).
+- `SESSION_SECRET` — a separate random secret of at least 32 bytes. Generate it locally with a password manager or a cryptographically secure generator. Never commit it to GitHub.
+
+On the first request to `/api/auth/status` or `/api/auth/login`, W-Form creates the initial administrator in D1 using PBKDF2-HMAC-SHA-256 password hashing. The bootstrap credentials are not stored as plaintext in D1. Once an administrator exists, changing the bootstrap secrets does not overwrite the existing account.
+
+The login endpoint issues an HttpOnly, Secure, SameSite=Strict cookie with a 12-hour expiry. Logout revokes the server-side session. Password reset and additional administrator management are not included in this first authentication release.
+
+**Safe cutover:** deploy the new Worker and frontend, confirm that the login page appears and a valid login reaches the dashboard, then remove the old Cloudflare Access application/policy covering `whatsapp.edougan.com/api/admin/*`. Until that external Access policy is removed, it can still block the new native session before requests reach W-Form. Do not delete the Access application until the native login has been tested successfully.
+
 
 ## Configure Meta webhook
 
