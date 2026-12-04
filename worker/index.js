@@ -197,10 +197,11 @@ export default {async fetch(req,env){
  if((p==="/login"||p==="/api/admin/login")&&req.method==="GET"){
   if(!env.ACCESS_TEAM_DOMAIN||!env.ACCESS_AUD)return j({error:"Cloudflare Access settings are missing"},500);
   const target=new URL("https://"+env.ACCESS_TEAM_DOMAIN+"/cdn-cgi/access/login/"+encodeURIComponent(env.ACCESS_AUD));
-  target.searchParams.set("redirect_url",new URL("/",req.url).toString());
+  target.searchParams.set("redirect_url",new URL("/api/admin/session",req.url).toString());
   return Response.redirect(target.toString(),302);
  }
  if(p.startsWith("/api/admin")&&!await isAdmin(req,env))return j({error:"Admin access required. Configure Cloudflare Access."},401);
+ if(p==="/api/admin/session"&&req.method==="GET")return Response.redirect(new URL("/",req.url).toString(),302);
  try{
  if(p==="/api/public/forms"&&req.method==="GET")return j((await env.DB.prepare("SELECT id,title,slug,description FROM forms WHERE status='published'").all()).results);
  let pub=p.match(/^\/api\/public\/forms\/([^/]+)$/);if(pub&&req.method==="GET"){const f=await env.DB.prepare("SELECT * FROM forms WHERE slug=? AND status='published'").bind(pub[1]).first();return f?j({...f,fields:await getFields(env.DB,f.id)}):j({error:"Not found"},404)}
