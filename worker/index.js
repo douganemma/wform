@@ -341,6 +341,15 @@ export default {async fetch(req,env){
   const d=await r.json();if(!r.ok)return j({error:d.error?.message||"Media upload failed."},502);
   return j({id:d.id,mime_type:file.type,file_name:file.name});
  }
+ if(p==="/api/admin/whatsapp/templates"&&req.method==="POST"){
+  if(!env.WA_BUSINESS_ACCOUNT_ID||!env.WA_ACCESS_TOKEN)return j({error:"WhatsApp Business Account settings are missing."},400);
+  const b=await req.json(),name=String(b.name||"").trim().toLowerCase(),category=String(b.category||"UTILITY").toUpperCase(),language=String(b.language||"en_US"),components=Array.isArray(b.components)?b.components:[];
+  if(!/^[a-z0-9_]{1,512}$/.test(name))return j({error:"Template name must use lowercase letters, numbers and underscores."},400);
+  if(!["UTILITY","MARKETING","AUTHENTICATION"].includes(category))return j({error:"Choose UTILITY, MARKETING or AUTHENTICATION."},400);
+  if(!components.length)return j({error:"Add at least one template component."},400);
+  const r=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.WA_BUSINESS_ACCOUNT_ID+"/message_templates",{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN,"content-type":"application/json"},body:JSON.stringify({name,category,language,components})});
+  const d=await r.json();if(!r.ok)return j({error:d.error?.message||"Template creation failed.",details:d.error||null},502);return j({ok:true,...d},201);
+ }
  if(p==="/api/admin/whatsapp/templates"&&req.method==="GET"){
   if(!env.WA_BUSINESS_ACCOUNT_ID||!env.WA_ACCESS_TOKEN)return j({error:"WhatsApp Business Account settings are missing."},400);
   const url="https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.WA_BUSINESS_ACCOUNT_ID+"/message_templates?fields=id,name,status,category,language,components&limit=100";
