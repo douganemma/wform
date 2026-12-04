@@ -195,6 +195,53 @@ export default {async fetch(req,env){
  if(p==="/api/auth/password"&&req.method==="POST"){const user=await currentAdmin(req,env);if(!user)return j({error:"Please sign in again."},401);const b=await req.json(),oldPassword=String(b.current_password||""),newPassword=String(b.new_password||""),row=await env.DB.prepare("SELECT * FROM admin_users WHERE id=?").bind(user.id).first();if(!row||!secureEqual(await passwordHash(oldPassword,fromB64u(row.password_salt)),row.password_hash))return j({error:"Current password is incorrect."},401);if(newPassword.length<12||newPassword.length>1024)return j({error:"New password must be at least 12 characters."},400);const salt=crypto.getRandomValues(new Uint8Array(16));await env.DB.prepare("UPDATE admin_users SET password_hash=?,password_salt=?,must_change_password=0 WHERE id=?").bind(await passwordHash(newPassword,salt),b64u(salt),user.id).run();await env.DB.prepare("DELETE FROM admin_sessions WHERE user_id=?").bind(user.id).run();return new Response(JSON.stringify({ok:true,message:"Password changed. Please sign in again."}),{headers:{"content-type":"application/json","cache-control":"no-store","set-cookie":"wform_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0"}});}
  if(p.startsWith("/api/admin")){const admin=await currentAdmin(req,env);if(!admin)return j({error:"Admin login required."},401);if(admin.must_change_password)return j({error:"Change your temporary password before continuing."},403);}
  try{
+ if(p==="/api/public/products"&&req.method==="GET"){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  const rows=(await env.DB.prepare("SELECT id,slug,name,description,price,currency,image_url,category,brand,availability FROM products WHERE status='published' ORDER BY created_at DESC").all()).results||[];
+  let whatsappNumber=null;if(env.WA_PHONE_NUMBER_ID&&env.WA_ACCESS_TOKEN){try{const wr=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.WA_PHONE_NUMBER_ID+"?fields=display_phone_number",{headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN}});const wd=await wr.json();if(wr.ok&&wd.display_phone_number)whatsappNumber=String(wd.display_phone_number).replace(/[^0-9]/g,"")}catch{}}return j({products:rows,pixel_id:env.META_PIXEL_ID||null,whatsapp_number:whatsappNumber});
+ }
+ if(p==="/api/admin/products"&&req.method==="GET"){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  return j((await env.DB.prepare("SELECT * FROM products ORDER BY created_at DESC").all()).results||[]);
+ }
+ if(p==="/api/admin/products"&&req.method==="POST"){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  const b=await req.json(),name=String(b.name||"").trim(),description=String(b.description||"").trim(),image=String(b.image_url||"").trim(),price=Number(b.price),currency=String(b.currency||"GHS").toUpperCase(),productSlug=slug(b.slug||name);
+  if(!name||name.length>200)return j({error:"Enter a product name (up to 200 characters)."},400);
+  if(!productSlug)return j({error:"Enter a valid product name or slug."},400);
+  if(!Number.isFinite(price)||price<0)return j({error:"Enter a valid product price."},400);
+  if(!/^https:\/\//i.test(image)||image.length>2048)return j({error:"Product image must be a public HTTPS image URL."},400);
+  if(!/^[A-Z]{3}$/.test(currency))return j({error:"Currency must be a 3-letter ISO code, e.g. GHS."},400);
+  const id=uid(),availability=b.availability==="out of stock"?"out of stock":"in stock",status=b.status==="draft"?"draft":"published";
+  try{await env.DB.prepare("INSERT INTO products(id,slug,name,description,price,currency,image_url,category,brand,availability,status) VALUES(?,?,?,?,?,?,?,?,?,?,?)").bind(id,productSlug,name,description,price,currency,image,String(b.category||"").slice(0,100),String(b.brand||"").slice(0,100),availability,status).run()}catch(e){return j({error:"Could not save product. Check that its URL/slug is unique."},409)}
+  return j({ok:true,id,meta_sync_status:"pending"},201);
+ }
+ const productMatch=p.match(/^\/api\/admin\/products\/([^/]+)$/);
+ if(productMatch&&req.method==="PUT"){
+  const id=decodeURIComponent(productMatch[1]),b=await req.json(),name=String(b.name||"").trim(),description=String(b.description||"").trim(),image=String(b.image_url||"").trim(),price=Number(b.price),currency=String(b.currency||"GHS").toUpperCase(),productSlug=slug(b.slug||name);
+  if(!name||name.length>200||!productSlug)return j({error:"Enter a valid product name and slug."},400);
+  if(!Number.isFinite(price)||price<0)return j({error:"Enter a valid product price."},400);
+  if(!/^https:\/\//i.test(image)||image.length>2048)return j({error:"Product image must be a public HTTPS image URL."},400);
+  if(!/^[A-Z]{3}$/.test(currency))return j({error:"Currency must be a 3-letter ISO code, e.g. GHS."},400);
+  try{const result=await env.DB.prepare("UPDATE products SET slug=?,name=?,description=?,price=?,currency=?,image_url=?,category=?,brand=?,availability=?,status=?,updated_at=datetime('now'),meta_sync_status='pending',meta_sync_error=NULL WHERE id=?").bind(productSlug,name,description,price,currency,image,String(b.category||"").slice(0,100),String(b.brand||"").slice(0,100),b.availability==="out of stock"?"out of stock":"in stock",b.status==="draft"?"draft":"published",id).run();if(!result.meta.changes)return j({error:"Product not found."},404)}catch(e){return j({error:"Could not update product. Check that its slug is unique."},409)}
+  return j({ok:true,id,meta_sync_status:"pending"});
+ }
+ if(productMatch&&req.method==="DELETE"){
+  const id=decodeURIComponent(productMatch[1]);await env.DB.prepare("DELETE FROM products WHERE id=?").bind(id).run();return j({ok:true});
+ }
+ const productSync=p.match(/^\/api\/admin\/products\/([^/]+)\/sync$/);
+ if(productSync&&req.method==="POST"){
+  const id=decodeURIComponent(productSync[1]),product=await env.DB.prepare("SELECT * FROM products WHERE id=?").bind(id).first();
+  if(!product)return j({error:"Product not found."},404);
+  if(!env.META_CATALOG_ID||!env.WA_ACCESS_TOKEN)return j({error:"Meta catalogue sync is not configured. Check META_CATALOG_ID and WA_ACCESS_TOKEN Worker settings."},503);
+  const payload={retailer_id:product.id,name:product.name,description:product.description||product.name,availability:product.availability==="out of stock"?"out of stock":"in stock",condition:"new",price:Number(product.price).toFixed(2)+" "+product.currency,link:new URL("/shop#"+encodeURIComponent(product.slug),req.url).toString(),image_url:product.image_url,...(product.brand?{brand:product.brand}:{}),...(product.category?{google_product_category:product.category}:{})};
+  const endpoint="https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.META_CATALOG_ID+"/products?allow_upsert=true";
+  const response=await fetch(endpoint,{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN,"content-type":"application/json"},body:JSON.stringify(payload)});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok){const error=data.error?.message||"Meta catalogue rejected this product. Check catalog_management permission and product fields.";await env.DB.prepare("UPDATE products SET meta_sync_status='error',meta_sync_error=?,updated_at=datetime('now') WHERE id=?").bind(error,id).run();return j({error,details:data.error||null,meta_sync_status:"error"},502)}
+  await env.DB.prepare("UPDATE products SET meta_product_id=?,meta_sync_status='synced',meta_sync_error=NULL,updated_at=datetime('now') WHERE id=?").bind(data.id||data.product_id||null,id).run();
+  return j({ok:true,meta_sync_status:"synced",meta_product_id:data.id||data.product_id||null});
+ }
  if(p==="/api/public/forms"&&req.method==="GET")return j((await env.DB.prepare("SELECT id,title,slug,description FROM forms WHERE status='published'").all()).results);
  let pub=p.match(/^\/api\/public\/forms\/([^/]+)$/);if(pub&&req.method==="GET"){const f=await env.DB.prepare("SELECT * FROM forms WHERE slug=? AND status='published'").bind(pub[1]).first();return f?j({...f,fields:await getFields(env.DB,f.id)}):j({error:"Not found"},404)}
  if(p==="/api/public/submissions"&&req.method==="POST"){const b=await req.json(),f=await env.DB.prepare("SELECT * FROM forms WHERE slug=? AND status='published'").bind(b.slug).first();if(!f)return j({error:"Form not found"},404);if(!b.consent)return j({error:"Consent is required"},400);const fs=await getFields(env.DB,f.id),vals=b.values||{};for(const x of fs){const v=vals[x.field_key];if(x.required&&(v===undefined||v===null||v===""))return j({error:x.label+" is required"},400);if(v!==undefined&&["single_select","select","multi_select"].includes(x.type)){const a=Array.isArray(v)?v:[v],opts=dec(x.options_json)||[];if(a.some(z=>!opts.includes(z)))return j({error:"Invalid choice for "+x.label},400)}}const sid=uid();await env.DB.prepare("INSERT INTO submissions(id,form_id,source,contact_phone,contact_name,consent) VALUES(?,?,'web',?,?,1)").bind(sid,f.id,vals.phone||null,vals.full_name||null).run();for(const x of fs)if(Object.hasOwn(vals,x.field_key))await env.DB.prepare("INSERT INTO responses(id,submission_id,field_id,value_json) VALUES(?,?,?,?)").bind(uid(),sid,x.id,JSON.stringify(vals[x.field_key])).run();return j({ok:true,id:sid,message:f.confirmation_message},201)}
