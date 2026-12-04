@@ -1,24 +1,13 @@
 const j=(d,s=200)=>new Response(JSON.stringify(d),{status:s,headers:{"content-type":"application/json","cache-control":"no-store"}});
 const uid=()=>crypto.randomUUID(), dec=s=>{try{return JSON.parse(s)}catch{return null}}, slug=s=>String(s||"").toLowerCase().trim().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"");
-async function isAdmin(req,env){
- const token=req.headers.get("Cf-Access-Jwt-Assertion");
- if(!token||!env.ACCESS_TEAM_DOMAIN||!env.ACCESS_AUD)return false;
- try{
-  const parts=token.split(".");
-  if(parts.length!==3)return false;
-  const b64url=x=>{const s=x.replace(/-/g,"+").replace(/_/g,"/");return atob(s+"=".repeat((4-s.length%4)%4))};
-  const head=JSON.parse(b64url(parts[0])),pay=JSON.parse(b64url(parts[1]));
-  const audiences=Array.isArray(pay.aud)?pay.aud:[pay.aud];
-  if(!audiences.includes(env.ACCESS_AUD)||pay.iss!=="https://"+env.ACCESS_TEAM_DOMAIN||!Number.isFinite(pay.exp)||pay.exp*1000<Date.now())return false;
-  const response=await fetch("https://"+env.ACCESS_TEAM_DOMAIN+"/cdn-cgi/access/certs");
-  if(!response.ok)return false;
-  const cert=await response.json(),jwk=cert.keys?.find(k=>k.kid===head.kid);
-  if(!jwk)return false;
-  const key=await crypto.subtle.importKey("jwk",jwk,{name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"},false,["verify"]);
-  const sig=Uint8Array.from(b64url(parts[2]),c=>c.charCodeAt(0));
-  return await crypto.subtle.verify("RSASSA-PKCS1-v1_5",key,sig,new TextEncoder().encode(parts[0]+"."+parts[1]));
- }catch{return false}
-}
+const b64u=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/=/g,"").replace(/\\+/g,"-").replace(/\\//g,"_");
+const fromB64u=s=>Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")+"=".repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));
+const authReady=async db=>{await db.prepare("CREATE TABLE IF NOT EXISTS admin_users(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,password_salt TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();await db.prepare("CREATE TABLE IF NOT EXISTS admin_sessions(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires_at INTEGER NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(user_id) REFERENCES admin_users(id) ON DELETE CASCADE)").run();};
+const passwordHash=async(password,salt)=>{const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);const bits=await crypto.subtle.deriveBits({name:"PBKDF2",salt,iterations:310000,hash:"SHA-256"},key,256);return b64u(bits)};
+const seedAdmin=async env=>{await authReady(env.DB);if(!env.ADMIN_EMAIL||!env.ADMIN_PASSWORD)return;const count=await env.DB.prepare("SELECT COUNT(*) n FROM admin_users").first();if(count.n)return;const salt=crypto.getRandomValues(new Uint8Array(16));await env.DB.prepare("INSERT OR IGNORE INTO admin_users(id,email,password_hash,password_salt) VALUES(?,?,?,?)").bind(uid(),env.ADMIN_EMAIL.toLowerCase().trim(),await passwordHash(env.ADMIN_PASSWORD,salt),b64u(salt)).run();};
+const sessionCookie=async(sid,exp,secret)=>{const value=sid+"."+exp;const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);const sig=await crypto.subtle.sign("HMAC",key,new TextEncoder().encode(value));return value+"."+b64u(sig)};
+const currentAdmin=async(req,env)=>{try{if(!env.SESSION_SECRET)return null;const cookie=req.headers.get("Cookie")||"",raw=cookie.split(";").map(x=>x.trim()).find(x=>x.startsWith("wform_session="))?.slice(14);if(!raw)return null;const [sid,exp,sig]=raw.split(".");if(!sid||!exp||!sig||Number(exp)*1000<Date.now())return null;const expected=await sessionCookie(sid,Number(exp),env.SESSION_SECRET);if(expected!==raw)return null;await authReady(env.DB);const row=await env.DB.prepare("SELECT u.id,u.email FROM admin_sessions s JOIN admin_users u ON u.id=s.user_id WHERE s.id=? AND s.expires_at>?").bind(sid,Math.floor(Date.now()/1000)).first();return row||null}catch{return null}};
+async function isAdmin(req,env){return !!(await currentAdmin(req,env))}
 const getFields=async(db,id)=>(await db.prepare("SELECT * FROM form_fields WHERE form_id=? AND field_key NOT LIKE '__archived__%' ORDER BY position").bind(id).all()).results||[];
 const ensureAppSettings=async db=>db.prepare("CREATE TABLE IF NOT EXISTS app_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
 const getConsentMessage=async(db,formTitle,fallback)=>{await ensureAppSettings(db);const row=await db.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_consent_message'").first();return String(row?.setting_value||fallback).replaceAll("{form_title}",formTitle)};
@@ -194,14 +183,11 @@ async function wa(req,env){
 }
 export default {async fetch(req,env){
  const u=new URL(req.url),p=u.pathname;if(p==="/api/health")return j({ok:true,app:"W-Form"});if(p==="/webhooks/whatsapp")return wa(req,env);
- if((p==="/login"||p==="/api/admin/login")&&req.method==="GET"){
-  if(!env.ACCESS_TEAM_DOMAIN||!env.ACCESS_AUD)return j({error:"Cloudflare Access settings are missing"},500);
-  const target=new URL("https://"+env.ACCESS_TEAM_DOMAIN+"/cdn-cgi/access/login/"+encodeURIComponent(env.ACCESS_AUD));
-  target.searchParams.set("redirect_url",new URL("/api/admin/session",req.url).toString());
-  return Response.redirect(target.toString(),302);
- }
- if(p.startsWith("/api/admin")&&!await isAdmin(req,env))return j({error:"Admin access required. Configure Cloudflare Access."},401);
- if(p==="/api/admin/session"&&req.method==="GET")return Response.redirect(new URL("/",req.url).toString(),302);
+ if(p==="/api/auth/status"&&req.method==="GET"){await seedAdmin(env);const row=await env.DB.prepare("SELECT COUNT(*) n FROM admin_users").first();return j({configured:row.n>0,session:!!(await currentAdmin(req,env))});}
+ if(p==="/api/auth/login"&&req.method==="POST"){await seedAdmin(env);if(!env.SESSION_SECRET)return j({error:"Login is not configured: add SESSION_SECRET in Worker secrets."},503);const b=await req.json(),email=String(b.email||"").toLowerCase().trim(),password=String(b.password||"");if(!email||!password||password.length>1024)return j({error:"Enter your email and password."},400);const user=await env.DB.prepare("SELECT * FROM admin_users WHERE email=?").bind(email).first();const valid=user&&await passwordHash(password,fromB64u(user.password_salt))===user.password_hash;if(!valid)return j({error:"Email or password is incorrect."},401);const sid=uid(),exp=Math.floor(Date.now()/1000)+43200;await env.DB.prepare("INSERT INTO admin_sessions(id,user_id,expires_at) VALUES(?,?,?)").bind(sid,user.id,exp).run();const signed=await sessionCookie(sid,exp,env.SESSION_SECRET);return new Response(JSON.stringify({ok:true,email:user.email}),{headers:{"content-type":"application/json","cache-control":"no-store","set-cookie":"wform_session="+signed+"; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=43200"}});}
+ if(p==="/api/auth/logout"&&req.method==="POST"){const user=await currentAdmin(req,env);if(user){const raw=(req.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith("wform_session="))?.slice(14);if(raw)await env.DB.prepare("DELETE FROM admin_sessions WHERE id=?").bind(raw.split(".")[0]).run();}return new Response(JSON.stringify({ok:true}),{headers:{"content-type":"application/json","set-cookie":"wform_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0"}});}
+ if(p==="/api/auth/session"&&req.method==="GET"){const user=await currentAdmin(req,env);return user?j({authenticated:true,email:user.email}):j({authenticated:false},401);}
+ if(p.startsWith("/api/admin")&&!await isAdmin(req,env))return j({error:"Admin login required."},401);
  try{
  if(p==="/api/public/forms"&&req.method==="GET")return j((await env.DB.prepare("SELECT id,title,slug,description FROM forms WHERE status='published'").all()).results);
  let pub=p.match(/^\/api\/public\/forms\/([^/]+)$/);if(pub&&req.method==="GET"){const f=await env.DB.prepare("SELECT * FROM forms WHERE slug=? AND status='published'").bind(pub[1]).first();return f?j({...f,fields:await getFields(env.DB,f.id)}):j({error:"Not found"},404)}
