@@ -348,6 +348,33 @@ export default {async fetch(req,env){
   if(!r.ok)return j({error:d.error?.message||"Could not retrieve WhatsApp templates."},502);
   return j(d.data||[]);
  }
+
+ if(p==="/api/admin/whatsapp/contacts/consent"&&req.method==="POST"){
+  const b=await req.json(),phone=String(b.phone||"").replace(/[^0-9]/g,"");if(phone.length<7||phone.length>15)return j({error:"Enter a valid international phone number."},400);
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_contact_consent(phone TEXT PRIMARY KEY,opted_in INTEGER NOT NULL DEFAULT 0,source TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  await env.DB.prepare("INSERT INTO wa_contact_consent(phone,opted_in,source,updated_at) VALUES(?,?,?,datetime('now')) ON CONFLICT(phone) DO UPDATE SET opted_in=excluded.opted_in,source=excluded.source,updated_at=excluded.updated_at").bind(phone,b.opted_in?1:0,String(b.source||"admin-recorded")).run();return j({ok:true});
+ }
+ if(p==="/api/admin/whatsapp/groups"&&req.method==="GET"){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_groups(id TEXT PRIMARY KEY,name TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_group_members(group_id TEXT NOT NULL,phone TEXT NOT NULL,PRIMARY KEY(group_id,phone))").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_contact_consent(phone TEXT PRIMARY KEY,opted_in INTEGER NOT NULL DEFAULT 0,source TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  return j((await env.DB.prepare("SELECT g.*,(SELECT COUNT(*) FROM wa_group_members m JOIN wa_contact_consent c ON c.phone=m.phone AND c.opted_in=1 WHERE m.group_id=g.id) opted_in_count FROM wa_groups g ORDER BY name").all()).results||[]);
+ }
+ if(p==="/api/admin/whatsapp/groups"&&req.method==="POST"){
+  const b=await req.json(),name=String(b.name||"").trim();if(!name)return j({error:"Group name required."},400);
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_groups(id TEXT PRIMARY KEY,name TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_group_members(group_id TEXT NOT NULL,phone TEXT NOT NULL,PRIMARY KEY(group_id,phone))").run();
+  const id=uid();await env.DB.prepare("INSERT INTO wa_groups(id,name) VALUES(?,?)").bind(id,name).run();for(const raw of (b.phones||[])){const phone=String(raw).replace(/[^0-9]/g,"");if(phone.length>=7&&phone.length<=15)await env.DB.prepare("INSERT OR IGNORE INTO wa_group_members(group_id,phone) VALUES(?,?)").bind(id,phone).run()}return j({ok:true,id});
+ }
+ if(p==="/api/admin/whatsapp/campaigns"&&req.method==="POST"){
+  const b=await req.json();await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_campaigns(id TEXT PRIMARY KEY,name TEXT NOT NULL,group_id TEXT NOT NULL,payload_json TEXT NOT NULL,status TEXT DEFAULT 'draft',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  if(!b.name||!b.group_id||!b.payload)return j({error:"Campaign name, group and message are required."},400);const id=uid();await env.DB.prepare("INSERT INTO wa_campaigns(id,name,group_id,payload_json) VALUES(?,?,?,?)").bind(id,b.name,b.group_id,JSON.stringify(b.payload)).run();return j({ok:true,id});
+ }
+ if(p==="/api/admin/whatsapp/campaigns"&&req.method==="GET"){await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_campaigns(id TEXT PRIMARY KEY,name TEXT NOT NULL,group_id TEXT NOT NULL,payload_json TEXT NOT NULL,status TEXT DEFAULT 'draft',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();return j((await env.DB.prepare("SELECT * FROM wa_campaigns ORDER BY created_at DESC").all()).results||[])}
+ if(p.startsWith("/api/admin/whatsapp/campaigns/")&&p.endsWith("/send")&&req.method==="POST"){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_campaigns(id TEXT PRIMARY KEY,name TEXT NOT NULL,group_id TEXT NOT NULL,payload_json TEXT NOT NULL,status TEXT DEFAULT 'draft',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_contact_consent(phone TEXT PRIMARY KEY,opted_in INTEGER NOT NULL DEFAULT 0,source TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_group_members(group_id TEXT NOT NULL,phone TEXT NOT NULL,PRIMARY KEY(group_id,phone))").run();
+  const id=p.split("/")[5],c=await env.DB.prepare("SELECT * FROM wa_campaigns WHERE id=?").bind(id).first();if(!c)return j({error:"Campaign not found."},404);if(c.status==="sent")return j({error:"Campaign already sent."},409);
+  const rows=(await env.DB.prepare("SELECT m.phone FROM wa_group_members m JOIN wa_contact_consent x ON x.phone=m.phone AND x.opted_in=1 WHERE m.group_id=? LIMIT 100").bind(c.group_id).all()).results||[];if(!rows.length)return j({error:"No opted-in contacts in this group. Record opt-in first."},400);const payload=dec(c.payload_json);let sent=0,failed=0;for(const row of rows){try{const d=await send(env,row.phone,payload);await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,?,?,?,?)").bind(uid(),row.phone,payload.type||"text",payload.text?.body||payload.template?.name||"",d?.messages?.[0]?.id||null).run();sent++}catch{failed++}}await env.DB.prepare("UPDATE wa_campaigns SET status='sent' WHERE id=?").bind(id).run();return j({ok:true,sent,failed,eligible:rows.length});
+ }
  if(p==="/api/admin/whatsapp/outbound"&&req.method==="GET")return j((await env.DB.prepare("SELECT * FROM wa_outbound_log ORDER BY created_at DESC LIMIT 200").all()).results||[]);
  if(p==="/api/admin/whatsapp/ai-draft"&&req.method==="POST"){
   if(!env.AI)return j({error:"Workers AI is not connected yet. Add the AI binding named AI to the Worker to enable reply drafting."},503);
