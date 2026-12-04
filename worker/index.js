@@ -229,7 +229,7 @@ export default {async fetch(req,env){
   const id=decodeURIComponent(productSync[1]),product=await env.DB.prepare("SELECT * FROM products WHERE id=?").bind(id).first();
   if(!product)return j({error:"Product not found."},404);
   if(!env.META_CATALOG_ID||!env.WA_ACCESS_TOKEN)return j({error:"Meta catalogue sync is not configured. Check META_CATALOG_ID and WA_ACCESS_TOKEN Worker settings."},503);
-  const payload={retailer_id:product.id,name:product.name,description:product.description||product.name,availability:product.availability==="out of stock"?"out of stock":"in stock",condition:"new",price:Number(product.price).toFixed(2)+" "+product.currency,link:new URL("/shop#"+encodeURIComponent(product.slug),req.url).toString(),image_url:product.image_url,...(product.brand?{brand:product.brand}:{}),...(product.category?{google_product_category:product.category}:{})};
+  const payload={retailer_id:product.id,name:product.name,description:product.description||product.name,availability:product.availability==="out of stock"?"out of stock":"in stock",condition:"new",price:Number(product.price).toFixed(2),currency:product.currency,link:new URL("/shop#"+encodeURIComponent(product.slug),req.url).toString(),image_url:product.image_url,...(product.brand?{brand:product.brand}:{}),...(product.category?{google_product_category:product.category}:{})};
   const endpoint="https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.META_CATALOG_ID+"/products?allow_upsert=true";
   const response=await fetch(endpoint,{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN,"content-type":"application/json"},body:JSON.stringify(payload)});
   const data=await response.json().catch(()=>({}));
