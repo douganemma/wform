@@ -80,12 +80,10 @@ async function wa(req,env){
    continue;
   }
   const formSetting=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_forms_enabled'").first().catch(()=>null);
-  if(formSetting?.setting_value==="false"){
-   const active=await env.DB.prepare("SELECT id FROM conversations WHERE wa_id=? AND state IN ('awaiting_consent','active') ORDER BY updated_at DESC LIMIT 1").bind(phone).first();
-   if(/^forms$/i.test(text)||/^start(?:\s|$)/i.test(text)||/^hello$|^hi$|^register$/i.test(text)||active){
-    continue;
-   }
-  }
+  // Registration must be fully paused when the admin switch is off.
+  // Product orders are handled above; all other inbound messages stay in the inbox
+  // but must never enter form selection, create submissions, or send consent prompts.
+  if(formSetting?.setting_value==="false")continue;
   if(messageId&&await env.DB.prepare("SELECT id FROM wa_messages WHERE message_id=?").bind(messageId).first())continue;
   if(/^forms$/i.test(text)){
    const available=(await env.DB.prepare("SELECT title,slug FROM forms WHERE status='published' ORDER BY created_at").all()).results||[];
