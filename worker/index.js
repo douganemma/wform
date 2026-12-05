@@ -250,7 +250,7 @@ export default {async fetch(req,env){
   return new Response(object.body,{headers});
  }if(p==="/feeds/meta-products.csv"&&req.method==="GET"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
-  const products=(await env.DB.prepare("SELECT id,name,description,price,currency,image_url,category,brand,availability,slug FROM products WHERE status='published' ORDER BY name COLLATE NOCASE").all()).results||[];
+  const products=(await env.DB.prepare("SELECT id,name,description,price,currency,image_url,images_json,category,brand,availability,slug FROM products WHERE status='published' ORDER BY name COLLATE NOCASE").all()).results||[];
   let displayPhone=String(env.WA_DISPLAY_PHONE_NUMBER||"").replace(/[^0-9]/g,"");
   if(!displayPhone&&env.WA_PHONE_NUMBER_ID&&env.WA_ACCESS_TOKEN){
    try{
@@ -260,7 +260,7 @@ export default {async fetch(req,env){
    }catch{}
   }
   if(!displayPhone)return new Response("WhatsApp display number could not be retrieved. Configure WA_DISPLAY_PHONE_NUMBER for the product feed.",{status:503,headers:{"content-type":"text/plain; charset=utf-8","cache-control":"no-store"}});
-  const headers=["id","title","description","availability","condition","link","image_link","brand","price","google_product_category","fb_product_category","quantity_to_sell_on_facebook","sale_price","sale_price_effective_date","item_group_id","gender","color","size","age_group","material","pattern","shipping","shipping_weight","offer_disclaimer","offer_disclaimer_url","video[0].url","video[0].tag[0]","address.city","address.country","address.neighborhoods","address.postal_code","address.region","address.street_address","gtin","product_tags[0]","product_tags[1]","availability_polygon_coordinates[0].latitude","availability_polygon_coordinates[0].longitude","availability_polygon_coordinates[1].latitude","availability_polygon_coordinates[1].longitude","availability_polygon_coordinates[2].latitude","availability_polygon_coordinates[2].longitude","availability_polygon_coordinates[3].latitude","availability_polygon_coordinates[3].longitude","availability_circle_origin.latitude","availability_circle_origin.longitude","availability_circle_radius_unit","availability_circle_radius","style[0]"];
+  const headers=["id","title","description","availability","condition","link","image_link","additional_image_link[0]","additional_image_link[1]","additional_image_link[2]","additional_image_link[3]","additional_image_link[4]","additional_image_link[5]","additional_image_link[6]","additional_image_link[7]","additional_image_link[8]","additional_image_link[9]","brand","price","google_product_category","fb_product_category","quantity_to_sell_on_facebook","sale_price","sale_price_effective_date","item_group_id","gender","color","size","age_group","material","pattern","shipping","shipping_weight","offer_disclaimer","offer_disclaimer_url","video[0].url","video[0].tag[0]","address.city","address.country","address.neighborhoods","address.postal_code","address.region","address.street_address","gtin","product_tags[0]","product_tags[1]","availability_polygon_coordinates[0].latitude","availability_polygon_coordinates[0].longitude","availability_polygon_coordinates[1].latitude","availability_polygon_coordinates[1].longitude","availability_polygon_coordinates[2].latitude","availability_polygon_coordinates[2].longitude","availability_polygon_coordinates[3].latitude","availability_polygon_coordinates[3].longitude","availability_circle_origin.latitude","availability_circle_origin.longitude","availability_circle_radius_unit","availability_circle_radius","style[0]"];
   const esc=value=>'"'+String(value??"").replace(/"/g,'""')+'"';
   const lines=[headers.map(esc).join(",")];
   for(const product of products){
@@ -271,7 +271,7 @@ export default {async fetch(req,env){
    const values={
     id:product.id,title:product.name,description:product.description||product.name,
     availability:product.availability==="out of stock"?"out of stock":"in stock",
-    condition:"new",link,image_link:product.image_url,brand:product.brand||"Unbranded",
+    condition:"new",link,image_link:product.image_url,...(()=>{let list=[];try{list=JSON.parse(product.images_json||"[]")}catch{};const out={};list.filter(x=>x&&x!==product.image_url).slice(0,10).forEach((x,i)=>{out["additional_image_link["+i+"]"]=x});return out})(),brand:product.brand||"Unbranded",
     price:Number(product.price).toFixed(2)+" "+currency,
     google_product_category:category,fb_product_category:category,
     "address.city":"Cape Coast","address.country":"Ghana",
@@ -303,7 +303,9 @@ export default {async fetch(req,env){
  }
  if(p==="/api/admin/products"&&req.method==="GET"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
-  return j((await env.DB.prepare("SELECT * FROM products ORDER BY created_at DESC").all()).results||[]);
+  try{await env.DB.prepare("ALTER TABLE products ADD COLUMN images_json TEXT DEFAULT '[]'").run()}catch{}
+  const rows=(await env.DB.prepare("SELECT * FROM products ORDER BY created_at DESC").all()).results||[];
+  return j(rows.map(row=>({...row,images:JSON.parse(row.images_json||"[]")})));
  }
  if(p==="/api/admin/products"&&req.method==="POST"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
@@ -314,7 +316,7 @@ export default {async fetch(req,env){
   if(!/^https:\/\//i.test(image)||image.length>2048)return j({error:"Product image must be a public HTTPS image URL."},400);
   if(!/^[A-Z]{3}$/.test(currency))return j({error:"Currency must be a 3-letter ISO code, e.g. GHS."},400);
   const id=uid(),availability=b.availability==="out of stock"?"out of stock":"in stock",status=b.status==="draft"?"draft":"published";
-  try{await env.DB.prepare("INSERT INTO products(id,slug,name,description,price,currency,image_url,category,brand,availability,status) VALUES(?,?,?,?,?,?,?,?,?,?,?)").bind(id,productSlug,name,description,price,currency,image,String(b.category||"").slice(0,100),String(b.brand||"").slice(0,100),availability,status).run()}catch(e){return j({error:"Could not save product. Check that its URL/slug is unique."},409)}
+  try{await env.DB.prepare("INSERT INTO products(id,slug,name,description,price,currency,image_url,images_json,category,brand,availability,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,productSlug,name,description,price,currency,(Array.isArray(b.images)&&b.images[0])||image,JSON.stringify(Array.isArray(b.images)?b.images:[image]),String(b.category||"").slice(0,100),String(b.brand||"").slice(0,100),availability,status).run()}catch(e){return j({error:"Could not save product. Check that its URL/slug is unique."},409)}
   return j({ok:true,id,meta_sync_status:"pending"},201);
  }
  const productMatch=p.match(/^\/api\/admin\/products\/([^/]+)$/);
@@ -324,7 +326,7 @@ export default {async fetch(req,env){
   if(!Number.isFinite(price)||price<0)return j({error:"Enter a valid product price."},400);
   if(!/^https:\/\//i.test(image)||image.length>2048)return j({error:"Product image must be a public HTTPS image URL."},400);
   if(!/^[A-Z]{3}$/.test(currency))return j({error:"Currency must be a 3-letter ISO code, e.g. GHS."},400);
-  try{const result=await env.DB.prepare("UPDATE products SET slug=?,name=?,description=?,price=?,currency=?,image_url=?,category=?,brand=?,availability=?,status=?,updated_at=datetime('now'),meta_sync_status='pending',meta_sync_error=NULL WHERE id=?").bind(productSlug,name,description,price,currency,image,String(b.category||"").slice(0,100),String(b.brand||"").slice(0,100),b.availability==="out of stock"?"out of stock":"in stock",b.status==="draft"?"draft":"published",id).run();if(!result.meta.changes)return j({error:"Product not found."},404)}catch(e){return j({error:"Could not update product. Check that its slug is unique."},409)}
+  try{const result=await env.DB.prepare("UPDATE products SET slug=?,name=?,description=?,price=?,currency=?,image_url=?,images_json=?,category=?,brand=?,availability=?,status=?,updated_at=datetime('now'),meta_sync_status='pending',meta_sync_error=NULL WHERE id=?").bind(productSlug,name,description,price,currency,(Array.isArray(b.images)&&b.images[0])||image,JSON.stringify(Array.isArray(b.images)?b.images:[image]),String(b.category||"").slice(0,100),String(b.brand||"").slice(0,100),b.availability==="out of stock"?"out of stock":"in stock",b.status==="draft"?"draft":"published",id).run();if(!result.meta.changes)return j({error:"Product not found."},404)}catch(e){return j({error:"Could not update product. Check that its slug is unique."},409)}
   return j({ok:true,id,meta_sync_status:"pending"});
  }
  if(productMatch&&req.method==="DELETE"){
