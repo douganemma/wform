@@ -229,13 +229,21 @@ export default {async fetch(req,env){
   const id=decodeURIComponent(productSync[1]),product=await env.DB.prepare("SELECT * FROM products WHERE id=?").bind(id).first();
   if(!product)return j({error:"Product not found."},404);
   if(!env.META_CATALOG_ID||!env.WA_ACCESS_TOKEN)return j({error:"Meta catalogue sync is not configured. Check META_CATALOG_ID and WA_ACCESS_TOKEN Worker settings."},503);
-  const categoryText=String(product.category||product.name||"").toLowerCase();
-  const metaCategory=/shoe|sneaker|footwear/.test(categoryText)?"Apparel & Accessories > Shoes":/bag|backpack|luggage/.test(categoryText)?"Luggage & Bags":/headphone|audio|electronic/.test(categoryText)?"Electronics > Audio > Audio Components > Headphones":/watch/.test(categoryText)?"Apparel & Accessories > Jewelry > Watches":/fashion|clothing|wear|dress/.test(categoryText)?"Apparel & Accessories > Clothing":"Home & Garden";
+  const categoryText=[product.category,product.name].filter(Boolean).join(" ").toLowerCase();
+  // Use exact Google Product Taxonomy IDs for Meta's category parameter.
+  const metaCategory=/shoe|sneaker|footwear/.test(categoryText)?"187":/backpack/.test(categoryText)?"100":/watch/.test(categoryText)?"201":/headphone|audio|electronic/.test(categoryText)?"543626":/fashion|clothing|wear|dress/.test(categoryText)?"1604":/bag|luggage/.test(categoryText)?"5181":"536";
   const payload={retailer_id:product.id,name:product.name,description:product.description||product.name,category:metaCategory,availability:product.availability==="out of stock"?"out of stock":"in stock",condition:"new",price:Math.round(Number(product.price)*100),currency:String(product.currency||"GHS").toUpperCase(),image_url:product.image_url,...(product.brand?{brand:product.brand}:{}),...(product.category?{product_type:String(product.category).slice(0,750)}:{})};
   const endpoint="https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.META_CATALOG_ID+"/products?allow_upsert=true";
   const response=await fetch(endpoint,{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN,"content-type":"application/json"},body:JSON.stringify(payload)});
   const data=await response.json().catch(()=>({}));
-  if(!response.ok){const error=data.error?.message||"Meta catalogue rejected this product. Check catalog_management permission and product fields.";await env.DB.prepare("UPDATE products SET meta_sync_status='error',meta_sync_error=?,updated_at=datetime('now') WHERE id=?").bind(error,id).run();return j({error,details:data.error||null,meta_sync_status:"error"},502)}
+  if(!response.ok){
+   const metaError=data.error&&typeof data.error==="object"?data.error:{};
+   const errorParts=[metaError.message||"Meta catalogue rejected this product.",metaError.error_user_title?("Title: "+metaError.error_user_title):"",metaError.error_user_msg?("Details: "+metaError.error_user_msg):"",metaError.code!==undefined?("Meta code: "+metaError.code):"",metaError.error_subcode!==undefined?("Subcode: "+metaError.error_subcode):"",metaError.fbtrace_id?("Trace ID: "+metaError.fbtrace_id):""];
+   const error=errorParts.filter(Boolean).join(" | ").slice(0,1500);
+   console.error("WFORM_META_CATALOG_SYNC_ERROR",JSON.stringify({productId:id,type:metaError.type||null,code:metaError.code??null,error_subcode:metaError.error_subcode??null,message:metaError.message||null,error_user_title:metaError.error_user_title||null,error_user_msg:metaError.error_user_msg||null,fbtrace_id:metaError.fbtrace_id||null}));
+   await env.DB.prepare("UPDATE products SET meta_sync_status='error',meta_sync_error=?,updated_at=datetime('now') WHERE id=?").bind(error,id).run();
+   return j({error,details:metaError,meta_sync_status:"error"},502);
+  }
   await env.DB.prepare("UPDATE products SET meta_product_id=?,meta_sync_status='synced',meta_sync_error=NULL,updated_at=datetime('now') WHERE id=?").bind(data.id||data.product_id||null,id).run();
   return j({ok:true,meta_sync_status:"synced",meta_product_id:data.id||data.product_id||null});
  }
