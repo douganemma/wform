@@ -484,7 +484,8 @@ export default {async fetch(req,env){
   const b=await req.json(),ids=[...new Set((Array.isArray(b.product_ids)?b.product_ids:[]).map(x=>String(x)))];
   if(ids.length<2||ids.length>10)return j({error:"Choose between 2 and 10 products for a carousel."},400);
   const placeholders=ids.map(()=>"?").join(",");
-  const products=(await env.DB.prepare("SELECT id,name,availability,status FROM products WHERE id IN ("+placeholders+")").bind(...ids).all()).results||[];
+  const productRows=(await env.DB.prepare("SELECT id,name,availability,status FROM products WHERE id IN ("+placeholders+")").bind(...ids).all()).results||[];
+  const products=ids.map(id=>productRows.find(x=>x.id===id)).filter(Boolean);
   if(products.length!==ids.length||products.some(x=>x.status!=="published"||x.availability==="out of stock"))return j({error:"One or more selected products are unavailable. Refresh the product list and try again."},400);
   const catalogId=String(env.META_CATALOG_ID||"607437655172327");
   const body=String(b.body||"Here are some of our products.").trim().slice(0,1024);
