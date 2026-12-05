@@ -189,12 +189,12 @@ export default {async fetch(req,env){
  const u=new URL(req.url),p=u.pathname;if(p==="/feeds/meta-products.csv"&&req.method==="GET"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   const products=(await env.DB.prepare("SELECT id,name,description,price,currency,image_url,category,brand,availability,slug FROM products WHERE status='published' ORDER BY name COLLATE NOCASE").all()).results||[];
-  let displayPhone=String(env.WA_DISPLAY_PHONE_NUMBER||"").replace(/\\D/g,"");
+  let displayPhone=String(env.WA_DISPLAY_PHONE_NUMBER||"").replace(/[^0-9]/g,"");
   if(!displayPhone&&env.WA_PHONE_NUMBER_ID&&env.WA_ACCESS_TOKEN){
    try{
     const numberResponse=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.WA_PHONE_NUMBER_ID+"?fields=display_phone_number",{headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN}});
     const numberData=await numberResponse.json();
-    displayPhone=String(numberData.display_phone_number||"").replace(/\\D/g,"");
+    displayPhone=String(numberData.display_phone_number||"").replace(/[^0-9]/g,"");
    }catch{}
   }
   if(!displayPhone)return new Response("WhatsApp display number could not be retrieved. Configure WA_DISPLAY_PHONE_NUMBER for the product feed.",{status:503,headers:{"content-type":"text/plain; charset=utf-8","cache-control":"no-store"}});
@@ -219,7 +219,7 @@ export default {async fetch(req,env){
    };
    lines.push(headers.map(key=>esc(values[key]??"")).join(","));
   }
-  return new Response("\\uFEFF"+lines.join("\\r\\n"),{headers:{"content-type":"text/csv; charset=utf-8","content-disposition":'attachment; filename="wform-meta-products.csv"',"cache-control":"no-store, max-age=0, must-revalidate","pragma":"no-cache"}});
+  return new Response(lines.join(String.fromCharCode(13,10)),{headers:{"content-type":"text/csv; charset=utf-8","content-disposition":'attachment; filename="wform-meta-products.csv"',"cache-control":"no-store, max-age=0, must-revalidate","pragma":"no-cache"}});
  }
  if(p==="/api/health")return j({ok:true,app:"W-Form"});if(p==="/webhooks/whatsapp")return wa(req,env);
  if(p==="/api/auth/status"&&req.method==="GET"){await authReady(env.DB);const row=await env.DB.prepare("SELECT COUNT(*) n FROM admin_users").first();return j({configured:row.n>0,setupRequired:row.n===0,session:!!(await currentAdmin(req,env)),ready:!!env.SESSION_SECRET});}
