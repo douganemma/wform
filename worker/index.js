@@ -58,6 +58,25 @@ async function wa(req,env){
   const text=String(m.text?.body||m.button?.text||interactive?.id||interactive?.title||m.image?.caption||m.video?.caption||m.document?.caption||m.type?.toUpperCase()||"").trim();
   const messageId=m.id;
   if(!phone||!text)continue;
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS whatsapp_orders(id TEXT PRIMARY KEY,product_id TEXT NOT NULL,product_name TEXT NOT NULL,customer_phone TEXT NOT NULL,customer_name TEXT DEFAULT '',quantity INTEGER NOT NULL DEFAULT 1,unit_price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',status TEXT NOT NULL DEFAULT 'new',whatsapp_message_id TEXT UNIQUE,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  const orderMatch=text.match(/WFORM_ORDER:([a-f0-9-]{20,50})/i);
+  if(orderMatch){
+   const product=await env.DB.prepare("SELECT id,name,price,currency,availability FROM products WHERE id=? AND status='published'").bind(orderMatch[1]).first();
+   if(product&&product.availability!=="out of stock"){
+    const existing=messageId?await env.DB.prepare("SELECT id FROM whatsapp_orders WHERE whatsapp_message_id=?").bind(messageId).first():null;
+    if(!existing)await env.DB.prepare("INSERT INTO whatsapp_orders(id,product_id,product_name,customer_phone,quantity,unit_price,currency,status,whatsapp_message_id) VALUES(?,?,?,?,1,?,?,'new',?)").bind(uid(),product.id,product.name,phone,Number(product.price),String(product.currency||"GHS").toUpperCase(),messageId||null).run();
+    await send(env,phone,{type:"text",text:{body:"Thank you. Your order request for "+product.name+" has been received. Our team will contact you here on WhatsApp to confirm availability, delivery and payment."}});
+   }else await send(env,phone,{type:"text",text:{body:"Sorry, this product is currently unavailable. Please contact our team for assistance."}});
+   continue;
+  }
+  const formSetting=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_forms_enabled'").first().catch(()=>null);
+  if(formSetting?.setting_value==="false"){
+   const active=await env.DB.prepare("SELECT id FROM conversations WHERE wa_id=? AND state IN ('awaiting_consent','active') ORDER BY updated_at DESC LIMIT 1").bind(phone).first();
+   if(/^forms$/i.test(text)||/^start(?:\s|$)/i.test(text)||/^hello$|^hi$|^register$/i.test(text)||active){
+    await send(env,phone,{type:"text",text:{body:"WhatsApp form registrations are temporarily paused. You can still contact our team here for product orders and enquiries."}});
+    continue;
+   }
+  }
   if(messageId&&await env.DB.prepare("SELECT id FROM wa_messages WHERE message_id=?").bind(messageId).first())continue;
   if(/^forms$/i.test(text)){
    const available=(await env.DB.prepare("SELECT title,slug FROM forms WHERE status='published' ORDER BY created_at").all()).results||[];
@@ -186,7 +205,16 @@ async function wa(req,env){
  return new Response("EVENT_RECEIVED");
 }
 export default {async fetch(req,env){
- const u=new URL(req.url),p=u.pathname;if(p==="/feeds/meta-products.csv"&&req.method==="GET"){
+ const u=new URL(req.url),p=u.pathname;
+ if(p.startsWith("/product-images/")&&req.method==="GET"){
+  const key=decodeURIComponent(p.slice("/product-images/".length));
+  if(!key||key.includes("..")||key.includes("/"))return new Response("Not found",{status:404});
+  const object=await env.PRODUCT_IMAGES.get(key);
+  if(!object)return new Response("Image not found",{status:404});
+  const headers=new Headers();object.writeHttpMetadata(headers);headers.set("etag",object.httpEtag);
+  headers.set("cache-control","public, max-age=31536000, immutable");headers.set("x-content-type-options","nosniff");
+  return new Response(object.body,{headers});
+ }if(p==="/feeds/meta-products.csv"&&req.method==="GET"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   const products=(await env.DB.prepare("SELECT id,name,description,price,currency,image_url,category,brand,availability,slug FROM products WHERE status='published' ORDER BY name COLLATE NOCASE").all()).results||[];
   let displayPhone=String(env.WA_DISPLAY_PHONE_NUMBER||"").replace(/[^0-9]/g,"");
@@ -204,7 +232,7 @@ export default {async fetch(req,env){
   for(const product of products){
    const currency=String(product.currency||"GHS").toUpperCase();
    const category=String(product.category||"General").trim();
-   const message="Hello, I would like to order: "+product.name+" ("+currency+" "+Number(product.price).toFixed(2)+").";
+   const message="Hello, I would like to order: "+product.name+" ("+currency+" "+Number(product.price).toFixed(2)+").\nOrder reference: WFORM_ORDER:"+product.id;
    const link="https://wa.me/"+displayPhone+"?text="+encodeURIComponent(message);
    const values={
     id:product.id,title:product.name,description:product.description||product.name,
@@ -230,6 +258,15 @@ export default {async fetch(req,env){
  if(p==="/api/auth/password"&&req.method==="POST"){const user=await currentAdmin(req,env);if(!user)return j({error:"Please sign in again."},401);const b=await req.json(),oldPassword=String(b.current_password||""),newPassword=String(b.new_password||""),row=await env.DB.prepare("SELECT * FROM admin_users WHERE id=?").bind(user.id).first();if(!row||!secureEqual(await passwordHash(oldPassword,fromB64u(row.password_salt)),row.password_hash))return j({error:"Current password is incorrect."},401);if(newPassword.length<12||newPassword.length>1024)return j({error:"New password must be at least 12 characters."},400);const salt=crypto.getRandomValues(new Uint8Array(16));await env.DB.prepare("UPDATE admin_users SET password_hash=?,password_salt=?,must_change_password=0 WHERE id=?").bind(await passwordHash(newPassword,salt),b64u(salt),user.id).run();await env.DB.prepare("DELETE FROM admin_sessions WHERE user_id=?").bind(user.id).run();return new Response(JSON.stringify({ok:true,message:"Password changed. Please sign in again."}),{headers:{"content-type":"application/json","cache-control":"no-store","set-cookie":"wform_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0"}});}
  if(p.startsWith("/api/admin")){const admin=await currentAdmin(req,env);if(!admin)return j({error:"Admin login required."},401);if(admin.must_change_password)return j({error:"Change your temporary password before continuing."},403);}
  try{
+ if(p==="/api/admin/product-images"&&req.method==="POST"){
+  const form=await req.formData(),file=form.get("file");
+  if(!(file instanceof File))return j({error:"Choose an image file to upload."},400);
+  if(!["image/jpeg","image/png","image/webp"].includes(file.type))return j({error:"Upload a JPG, PNG or WebP image."},400);
+  if(file.size>8*1024*1024)return j({error:"Image must be 8 MB or smaller."},400);
+  const ext=file.type==="image/png"?"png":file.type==="image/webp"?"webp":"jpg",key=uid()+"."+ext;
+  await env.PRODUCT_IMAGES.put(key,file.stream(),{httpMetadata:{contentType:file.type,cacheControl:"public, max-age=31536000, immutable"}});
+  return j({ok:true,url:new URL(req.url).origin+"/product-images/"+key},201);
+ }
  if(p==="/api/admin/products"&&req.method==="GET"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   return j((await env.DB.prepare("SELECT * FROM products ORDER BY created_at DESC").all()).results||[]);
@@ -262,8 +299,8 @@ export default {async fetch(req,env){
  if(p==="/api/public/forms"&&req.method==="GET")return j((await env.DB.prepare("SELECT id,title,slug,description FROM forms WHERE status='published'").all()).results);
  let pub=p.match(/^\/api\/public\/forms\/([^/]+)$/);if(pub&&req.method==="GET"){const f=await env.DB.prepare("SELECT * FROM forms WHERE slug=? AND status='published'").bind(pub[1]).first();return f?j({...f,fields:await getFields(env.DB,f.id)}):j({error:"Not found"},404)}
  if(p==="/api/public/submissions"&&req.method==="POST"){const b=await req.json(),f=await env.DB.prepare("SELECT * FROM forms WHERE slug=? AND status='published'").bind(b.slug).first();if(!f)return j({error:"Form not found"},404);if(!b.consent)return j({error:"Consent is required"},400);const fs=await getFields(env.DB,f.id),vals=b.values||{};for(const x of fs){const v=vals[x.field_key];if(x.required&&(v===undefined||v===null||v===""))return j({error:x.label+" is required"},400);if(v!==undefined&&["single_select","select","multi_select"].includes(x.type)){const a=Array.isArray(v)?v:[v],opts=dec(x.options_json)||[];if(a.some(z=>!opts.includes(z)))return j({error:"Invalid choice for "+x.label},400)}}const sid=uid();await env.DB.prepare("INSERT INTO submissions(id,form_id,source,contact_phone,contact_name,consent) VALUES(?,?,'web',?,?,1)").bind(sid,f.id,vals.phone||null,vals.full_name||null).run();for(const x of fs)if(Object.hasOwn(vals,x.field_key))await env.DB.prepare("INSERT INTO responses(id,submission_id,field_id,value_json) VALUES(?,?,?,?)").bind(uid(),sid,x.id,JSON.stringify(vals[x.field_key])).run();return j({ok:true,id:sid,message:f.confirmation_message},201)}
- if(p==="/api/admin/whatsapp/settings"&&req.method==="GET"){await ensureAppSettings(env.DB);const row=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_consent_message'").first();return j({consent_message:row?.setting_value||"Welcome to {form_title}. I will guide you through the registration one question at a time.\n\nReply YES to agree that your answers and phone number may be used for this registration. Reply NO to cancel. You can type SKIP to skip a question, BACK to return to the previous question, REPEAT to hear a question again, HELP for instructions, or STOP to opt out. Send FORMS to see other published forms."});}
- if(p==="/api/admin/whatsapp/settings"&&req.method==="PUT"){const b=await req.json(),message=String(b.consent_message||"").trim();if(!message)return j({error:"The consent message cannot be empty."},400);if(message.length>4096)return j({error:"The consent message must be 4,096 characters or fewer."},400);await ensureAppSettings(env.DB);await env.DB.prepare("INSERT INTO app_settings(setting_key,setting_value,updated_at) VALUES('whatsapp_consent_message',?,datetime('now')) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=datetime('now')").bind(message).run();return j({ok:true,consent_message:message});}
+ if(p==="/api/admin/whatsapp/settings"&&req.method==="GET"){await ensureAppSettings(env.DB);const row=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_consent_message'").first();const enabled=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_forms_enabled'").first();return j({consent_message:row?.setting_value||"Welcome to {form_title}. I will guide you through the registration one question at a time.\n\nReply YES to agree that your answers and phone number may be used for this registration. Reply NO to cancel. You can type SKIP to skip a question, BACK to return to the previous question, REPEAT to hear a question again, HELP for instructions, or STOP to opt out. Send FORMS to see other published forms.",whatsapp_forms_enabled:enabled?.setting_value!=="false"});}
+ if(p==="/api/admin/whatsapp/settings"&&req.method==="PUT"){const b=await req.json();await ensureAppSettings(env.DB);if(typeof b.whatsapp_forms_enabled==="boolean")await env.DB.prepare("INSERT INTO app_settings(setting_key,setting_value,updated_at) VALUES('whatsapp_forms_enabled',?,datetime('now')) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=datetime('now')").bind(String(b.whatsapp_forms_enabled)).run();const message=String(b.consent_message||"").trim();if(!message&&typeof b.whatsapp_forms_enabled==="boolean")return j({ok:true,whatsapp_forms_enabled:b.whatsapp_forms_enabled});if(!message)return j({error:"The consent message cannot be empty."},400);if(message.length>4096)return j({error:"The consent message must be 4,096 characters or fewer."},400);await ensureAppSettings(env.DB);await env.DB.prepare("INSERT INTO app_settings(setting_key,setting_value,updated_at) VALUES('whatsapp_consent_message',?,datetime('now')) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=datetime('now')").bind(message).run();const enabled=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_forms_enabled'").first();return j({ok:true,consent_message:message,whatsapp_forms_enabled:enabled?.setting_value!=="false"});}
  if(p==="/api/admin/overview"){const a=await env.DB.prepare("SELECT COUNT(*) n FROM submissions").first(),b=await env.DB.prepare("SELECT COUNT(*) n FROM forms WHERE status='published'").first(),c=await env.DB.prepare("SELECT COUNT(*) n FROM submissions WHERE date(created_at)=date('now')").first();return j({submissions:a.n,forms:b.n,today:c.n})}
  if(p==="/api/admin/forms"&&req.method==="GET")return j((await env.DB.prepare("SELECT f.*,(SELECT COUNT(*) FROM submissions s WHERE s.form_id=f.id) submissions FROM forms f ORDER BY created_at DESC").all()).results);
  if(p==="/api/admin/forms"&&req.method==="POST"){const b=await req.json(),fid=uid(),s=slug(b.slug||b.title);if(!b.title||!s)return j({error:"Title is required"},400);await env.DB.prepare("INSERT INTO forms(id,title,slug,description,status) VALUES(?,?,?,?,?)").bind(fid,b.title,s,b.description||"",b.status||"draft").run();return j({id:fid,slug:s},201)}
@@ -320,6 +357,18 @@ export default {async fetch(req,env){
    await env.DB.prepare("INSERT INTO wa_messages(id,conversation_id,direction,message_type,message_id,body) VALUES(?,?,'out','text',?,?)").bind(uid(),last.conversation_id,messageId,body).run();
    return j({ok:true,recipient:last.wa_id,message_id:messageId,meta_accepted:true});
   }catch(error){console.error("WFORM_WHATSAPP_TEST_ERROR",String(error?.message||error));return j({ok:false,error:String(error?.message||error),meta_accepted:false},502)}
+ }
+ if(p==="/api/admin/orders"&&req.method==="GET"){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS whatsapp_orders(id TEXT PRIMARY KEY,product_id TEXT NOT NULL,product_name TEXT NOT NULL,customer_phone TEXT NOT NULL,customer_name TEXT DEFAULT '',quantity INTEGER NOT NULL DEFAULT 1,unit_price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',status TEXT NOT NULL DEFAULT 'new',whatsapp_message_id TEXT UNIQUE,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  return j((await env.DB.prepare("SELECT * FROM whatsapp_orders ORDER BY created_at DESC LIMIT 1000").all()).results||[]);
+ }
+ const orderRoute=p.match(/^\/api\/admin\/orders\/([^/]+)$/);
+ if(orderRoute&&req.method==="PATCH"){
+  const body=await req.json(),status=String(body.status||"");
+  if(!["new","confirmed","processing","completed","cancelled"].includes(status))return j({error:"Choose a valid order status."},400);
+  const result=await env.DB.prepare("UPDATE whatsapp_orders SET status=?,updated_at=datetime('now') WHERE id=?").bind(status,decodeURIComponent(orderRoute[1])).run();
+  if(!result.meta.changes)return j({error:"Order not found."},404);
+  return j({ok:true,status});
  }
  if(p==="/api/admin/whatsapp/inbox"&&req.method==="GET"){
   const rows=await env.DB.prepare("SELECT c.id,c.wa_id,c.state,c.updated_at,s.contact_name,f.title form_title,(SELECT body FROM wa_messages WHERE conversation_id=c.id ORDER BY created_at DESC LIMIT 1) last_message,(SELECT direction FROM wa_messages WHERE conversation_id=c.id ORDER BY created_at DESC LIMIT 1) last_direction,(SELECT created_at FROM wa_messages WHERE conversation_id=c.id ORDER BY created_at DESC LIMIT 1) last_message_at,(SELECT COUNT(*) FROM wa_messages WHERE conversation_id=c.id AND direction='in') incoming_count FROM conversations c LEFT JOIN submissions s ON s.id=c.submission_id LEFT JOIN forms f ON f.id=c.form_id ORDER BY COALESCE((SELECT created_at FROM wa_messages WHERE conversation_id=c.id ORDER BY created_at DESC LIMIT 1),c.updated_at) DESC").all();
