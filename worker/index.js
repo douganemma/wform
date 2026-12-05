@@ -95,8 +95,6 @@ async function wa(req,env){
     const acknowledgement="Thank you. We received your WhatsApp order request for "+received.join(", ")+". Our team will contact you here to confirm availability, delivery and payment.";
     const sent=await send(env,phone,{type:"text",text:{body:acknowledgement}});
     await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out','text',?,?)").bind(uid(),phone,sent?.messages?.[0]?.id||null,acknowledgement).run();
-   }else if(unavailable.length&&!messageId?true:!inbound.meta.changes){
-    // Do not acknowledge duplicate webhook deliveries a second time.
    }
    continue;
   }
@@ -387,6 +385,10 @@ export default {async fetch(req,env){
    await env.DB.prepare("INSERT INTO wa_messages(id,conversation_id,direction,message_type,message_id,body) VALUES(?,?,'out','text',?,?)").bind(uid(),last.conversation_id,messageId,body).run();
    return j({ok:true,recipient:last.wa_id,message_id:messageId,meta_accepted:true});
   }catch(error){console.error("WFORM_WHATSAPP_TEST_ERROR",String(error?.message||error));return j({ok:false,error:String(error?.message||error),meta_accepted:false},502)}
+ }
+ if(p==="/api/admin/whatsapp/events"&&req.method==="GET"){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_business_events(id TEXT PRIMARY KEY,field TEXT NOT NULL,payload_json TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  return j((await env.DB.prepare("SELECT id,field,payload_json,created_at FROM wa_business_events ORDER BY created_at DESC LIMIT 100").all()).results||[]);
  }
  if(p==="/api/admin/orders"&&req.method==="GET"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS whatsapp_orders(id TEXT PRIMARY KEY,product_id TEXT NOT NULL,product_name TEXT NOT NULL,customer_phone TEXT NOT NULL,customer_name TEXT DEFAULT '',quantity INTEGER NOT NULL DEFAULT 1,unit_price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',status TEXT NOT NULL DEFAULT 'new',whatsapp_message_id TEXT UNIQUE,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
