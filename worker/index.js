@@ -46,8 +46,16 @@ async function wa(req,env){
  if(!await signature(req,raw,env.META_APP_SECRET))return new Response("Invalid signature",{status:401});
  const event=dec(raw);
  const changes=event?.entry?.flatMap(x=>x.changes||[])||[];
- const value=changes.find(x=>x.field==="messages")?.value;
- if(!value)return new Response("EVENT_RECEIVED");
+ const messageValues=changes.filter(x=>x.field==="messages").map(x=>x.value).filter(Boolean);
+ const otherEvents=changes.filter(x=>x.field!=="messages");
+ if(otherEvents.length){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_business_events(id TEXT PRIMARY KEY,field TEXT NOT NULL,payload_json TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  for(const item of otherEvents){
+   await env.DB.prepare("INSERT INTO wa_business_events(id,field,payload_json) VALUES(?,?,?)").bind(uid(),String(item.field||"unknown"),JSON.stringify(item.value||{})).run();
+  }
+ }
+ if(!messageValues.length)return new Response("EVENT_RECEIVED");
+ for(const value of messageValues){
  for(const status of value.statuses||[]){
   await env.DB.prepare("INSERT INTO wa_delivery_events(id,message_id,status,recipient_id,event_timestamp,error_json) VALUES(?,?,?,?,?,?)").bind(uid(),status.id,status.status,status.recipient_id||null,status.timestamp||null,JSON.stringify(status.errors||[])).run();
   try{await env.DB.prepare("UPDATE wa_outbound_log SET status=? WHERE meta_message_id=?").bind(status.status,status.id).run()}catch{}
@@ -55,7 +63,9 @@ async function wa(req,env){
  for(const m of value.messages||[]){
   const phone=m.from;
   const interactive=m.interactive?.button_reply||m.interactive?.list_reply;
-  const text=String(m.text?.body||m.button?.text||interactive?.id||interactive?.title||m.image?.caption||m.video?.caption||m.document?.caption||m.type?.toUpperCase()||"").trim();
+  const nativeOrderItems=Array.isArray(m.order?.product_items)?m.order.product_items:[];
+  const nativeOrderSummary=nativeOrderItems.map(x=>String(x.product_retailer_id||"product")+" × "+Math.max(1,Number(x.quantity)||1)).join(", ");
+  const text=String(m.text?.body||m.button?.text||interactive?.id||interactive?.title||m.image?.caption||m.video?.caption||m.document?.caption||(nativeOrderItems.length?"Product order: "+nativeOrderSummary:m.type?.toUpperCase())||"").trim();
   const messageId=m.id;
   if(!phone)continue;
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_threads(phone TEXT PRIMARY KEY,display_name TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
@@ -65,20 +75,30 @@ async function wa(req,env){
   const profileName=value.contacts?.find(x=>x.wa_id===phone)?.profile?.name||"";
   await env.DB.prepare("INSERT INTO wa_inbox_threads(phone,display_name) VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE wa_inbox_threads.display_name END,updated_at=datetime('now')").bind(phone,profileName).run();
   const inbound=await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body,created_at) VALUES(?,?,'in',?,?,?,COALESCE(datetime(?,'unixepoch'),CURRENT_TIMESTAMP))").bind(uid(),phone,m.type||"text",messageId||null,text,m.timestamp||null).run();
-  if(messageId&&!inbound.meta.changes)continue;
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS whatsapp_orders(id TEXT PRIMARY KEY,product_id TEXT NOT NULL,product_name TEXT NOT NULL,customer_phone TEXT NOT NULL,customer_name TEXT DEFAULT '',quantity INTEGER NOT NULL DEFAULT 1,unit_price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',status TEXT NOT NULL DEFAULT 'new',whatsapp_message_id TEXT UNIQUE,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   const orderMatch=text.match(/WFORM_ORDER:([a-f0-9-]{20,50})/i);
-  if(orderMatch){
-   const product=await env.DB.prepare("SELECT id,name,price,currency,availability FROM products WHERE id=? AND status='published'").bind(orderMatch[1]).first();
-   if(product&&product.availability!=="out of stock"){
-    const existing=messageId?await env.DB.prepare("SELECT id FROM whatsapp_orders WHERE whatsapp_message_id=?").bind(messageId).first():null;
-    if(!existing)await env.DB.prepare("INSERT INTO whatsapp_orders(id,product_id,product_name,customer_phone,customer_name,quantity,unit_price,currency,status,whatsapp_message_id) VALUES(?,?,?,?,?,1,?,?,'new',?)").bind(uid(),product.id,product.name,phone,profileName,Number(product.price),String(product.currency||"GHS").toUpperCase(),messageId||null).run();
-    const acknowledgement="Thank you. Your order request for "+product.name+" has been received. Our team will contact you here on WhatsApp to confirm availability, delivery and payment.";
+  const requestedItems=[...nativeOrderItems.map(item=>({productId:String(item.product_retailer_id||""),quantity:Math.min(100,Math.max(1,Number(item.quantity)||1)),keySuffix:String(item.product_retailer_id||"")})),...(orderMatch?[{productId:orderMatch[1],quantity:1,keySuffix:orderMatch[1]}]:[])];
+  if(requestedItems.length){
+   const received=[],unavailable=[];
+   for(const item of requestedItems){
+    if(!item.productId)continue;
+    const product=await env.DB.prepare("SELECT id,name,price,currency,availability FROM products WHERE id=? AND status='published'").bind(item.productId).first();
+    if(!product||product.availability==="out of stock"){unavailable.push(item.productId);continue;}
+    const orderMessageId=messageId?(nativeOrderItems.length?messageId+":"+product.id:messageId):null;
+    const existing=orderMessageId?await env.DB.prepare("SELECT id FROM whatsapp_orders WHERE whatsapp_message_id=?").bind(orderMessageId).first():null;
+    if(!existing){
+     await env.DB.prepare("INSERT INTO whatsapp_orders(id,product_id,product_name,customer_phone,customer_name,quantity,unit_price,currency,status,whatsapp_message_id) VALUES(?,?,?,?,?,?,?,?, 'new',?)").bind(uid(),product.id,product.name,phone,profileName,item.quantity,Number(product.price),String(product.currency||"GHS").toUpperCase(),orderMessageId).run();
+     received.push(product.name+" (Qty "+item.quantity+")");
+    }
+   }
+   if(received.length){
+    const acknowledgement="Thank you. We received your WhatsApp order request for "+received.join(", ")+". Our team will contact you here to confirm availability, delivery and payment.";
     const sent=await send(env,phone,{type:"text",text:{body:acknowledgement}});
     await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out','text',?,?)").bind(uid(),phone,sent?.messages?.[0]?.id||null,acknowledgement).run();
-   }else await send(env,phone,{type:"text",text:{body:"Sorry, this product is currently unavailable. Please contact our team for assistance."}});
+   }
    continue;
   }
+  if(messageId&&!inbound.meta.changes)continue;
   const formSetting=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_forms_enabled'").first().catch(()=>null);
   // Registration must be fully paused when the admin switch is off.
   // Product orders are handled above; all other inbound messages stay in the inbox
@@ -208,6 +228,7 @@ async function wa(req,env){
   let prompt=f.label;
    const payload=questionPayload(f,prompt);
   await deliver(payload,prompt);
+ }
  }
  return new Response("EVENT_RECEIVED");
 }
@@ -364,6 +385,10 @@ export default {async fetch(req,env){
    await env.DB.prepare("INSERT INTO wa_messages(id,conversation_id,direction,message_type,message_id,body) VALUES(?,?,'out','text',?,?)").bind(uid(),last.conversation_id,messageId,body).run();
    return j({ok:true,recipient:last.wa_id,message_id:messageId,meta_accepted:true});
   }catch(error){console.error("WFORM_WHATSAPP_TEST_ERROR",String(error?.message||error));return j({ok:false,error:String(error?.message||error),meta_accepted:false},502)}
+ }
+ if(p==="/api/admin/whatsapp/events"&&req.method==="GET"){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_business_events(id TEXT PRIMARY KEY,field TEXT NOT NULL,payload_json TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  return j((await env.DB.prepare("SELECT id,field,payload_json,created_at FROM wa_business_events ORDER BY created_at DESC LIMIT 100").all()).results||[]);
  }
  if(p==="/api/admin/orders"&&req.method==="GET"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS whatsapp_orders(id TEXT PRIMARY KEY,product_id TEXT NOT NULL,product_name TEXT NOT NULL,customer_phone TEXT NOT NULL,customer_name TEXT DEFAULT '',quantity INTEGER NOT NULL DEFAULT 1,unit_price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',status TEXT NOT NULL DEFAULT 'new',whatsapp_message_id TEXT UNIQUE,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
