@@ -57,15 +57,23 @@ async function wa(req,env){
   const interactive=m.interactive?.button_reply||m.interactive?.list_reply;
   const text=String(m.text?.body||m.button?.text||interactive?.id||interactive?.title||m.image?.caption||m.video?.caption||m.document?.caption||m.type?.toUpperCase()||"").trim();
   const messageId=m.id;
-  if(!phone||!text)continue;
+  if(!phone)continue;
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_threads(phone TEXT PRIMARY KEY,display_name TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_messages(id TEXT PRIMARY KEY,phone TEXT NOT NULL,direction TEXT NOT NULL,message_type TEXT DEFAULT 'text',message_id TEXT UNIQUE,body TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  const profileName=value.contacts?.find(x=>x.wa_id===phone)?.profile?.name||"";
+  await env.DB.prepare("INSERT INTO wa_inbox_threads(phone,display_name) VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE wa_inbox_threads.display_name END,updated_at=datetime('now')").bind(phone,profileName).run();
+  const inbound=await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body,created_at) VALUES(?,?,'in',?,?,?,COALESCE(datetime(?,'unixepoch'),CURRENT_TIMESTAMP))").bind(uid(),phone,m.type||"text",messageId||null,text,m.timestamp||null).run();
+  if(messageId&&!inbound.meta.changes)continue;
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS whatsapp_orders(id TEXT PRIMARY KEY,product_id TEXT NOT NULL,product_name TEXT NOT NULL,customer_phone TEXT NOT NULL,customer_name TEXT DEFAULT '',quantity INTEGER NOT NULL DEFAULT 1,unit_price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',status TEXT NOT NULL DEFAULT 'new',whatsapp_message_id TEXT UNIQUE,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   const orderMatch=text.match(/WFORM_ORDER:([a-f0-9-]{20,50})/i);
   if(orderMatch){
    const product=await env.DB.prepare("SELECT id,name,price,currency,availability FROM products WHERE id=? AND status='published'").bind(orderMatch[1]).first();
    if(product&&product.availability!=="out of stock"){
     const existing=messageId?await env.DB.prepare("SELECT id FROM whatsapp_orders WHERE whatsapp_message_id=?").bind(messageId).first():null;
-    if(!existing)await env.DB.prepare("INSERT INTO whatsapp_orders(id,product_id,product_name,customer_phone,quantity,unit_price,currency,status,whatsapp_message_id) VALUES(?,?,?,?,1,?,?,'new',?)").bind(uid(),product.id,product.name,phone,Number(product.price),String(product.currency||"GHS").toUpperCase(),messageId||null).run();
-    await send(env,phone,{type:"text",text:{body:"Thank you. Your order request for "+product.name+" has been received. Our team will contact you here on WhatsApp to confirm availability, delivery and payment."}});
+    if(!existing)await env.DB.prepare("INSERT INTO whatsapp_orders(id,product_id,product_name,customer_phone,customer_name,quantity,unit_price,currency,status,whatsapp_message_id) VALUES(?,?,?,?,?,1,?,?,'new',?)").bind(uid(),product.id,product.name,phone,profileName,Number(product.price),String(product.currency||"GHS").toUpperCase(),messageId||null).run();
+    const acknowledgement="Thank you. Your order request for "+product.name+" has been received. Our team will contact you here on WhatsApp to confirm availability, delivery and payment.";
+    const sent=await send(env,phone,{type:"text",text:{body:acknowledgement}});
+    await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out','text',?,?)").bind(uid(),phone,sent?.messages?.[0]?.id||null,acknowledgement).run();
    }else await send(env,phone,{type:"text",text:{body:"Sorry, this product is currently unavailable. Please contact our team for assistance."}});
    continue;
   }
@@ -73,7 +81,6 @@ async function wa(req,env){
   if(formSetting?.setting_value==="false"){
    const active=await env.DB.prepare("SELECT id FROM conversations WHERE wa_id=? AND state IN ('awaiting_consent','active') ORDER BY updated_at DESC LIMIT 1").bind(phone).first();
    if(/^forms$/i.test(text)||/^start(?:\s|$)/i.test(text)||/^hello$|^hi$|^register$/i.test(text)||active){
-    await send(env,phone,{type:"text",text:{body:"WhatsApp form registrations are temporarily paused. You can still contact our team here for product orders and enquiries."}});
     continue;
    }
   }
@@ -370,28 +377,40 @@ export default {async fetch(req,env){
   if(!result.meta.changes)return j({error:"Order not found."},404);
   return j({ok:true,status});
  }
+ const ensureInbox=async()=>{
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_threads(phone TEXT PRIMARY KEY,display_name TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_messages(id TEXT PRIMARY KEY,phone TEXT NOT NULL,direction TEXT NOT NULL,message_type TEXT DEFAULT 'text',message_id TEXT UNIQUE,body TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  await env.DB.prepare("INSERT INTO wa_inbox_threads(phone,display_name,updated_at) SELECT c.wa_id,COALESCE(s.contact_name,''),COALESCE(c.updated_at,CURRENT_TIMESTAMP) FROM conversations c LEFT JOIN submissions s ON s.id=c.submission_id WHERE c.wa_id<>'' ON CONFLICT(phone) DO UPDATE SET display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE wa_inbox_threads.display_name END").run();
+  await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body,created_at) SELECT m.id,c.wa_id,m.direction,m.message_type,m.message_id,m.body,m.created_at FROM wa_messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.wa_id<>''").run();
+  await env.DB.prepare("INSERT INTO wa_inbox_threads(phone,display_name) SELECT phone,COALESCE(name,'') FROM wa_contacts ON CONFLICT(phone) DO UPDATE SET display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE wa_inbox_threads.display_name END").run().catch(()=>{});
+ };
  if(p==="/api/admin/whatsapp/inbox"&&req.method==="GET"){
-  const rows=await env.DB.prepare("SELECT c.id,c.wa_id,c.state,c.updated_at,s.contact_name,f.title form_title,(SELECT body FROM wa_messages WHERE conversation_id=c.id ORDER BY created_at DESC LIMIT 1) last_message,(SELECT direction FROM wa_messages WHERE conversation_id=c.id ORDER BY created_at DESC LIMIT 1) last_direction,(SELECT created_at FROM wa_messages WHERE conversation_id=c.id ORDER BY created_at DESC LIMIT 1) last_message_at,(SELECT COUNT(*) FROM wa_messages WHERE conversation_id=c.id AND direction='in') incoming_count FROM conversations c LEFT JOIN submissions s ON s.id=c.submission_id LEFT JOIN forms f ON f.id=c.form_id ORDER BY COALESCE((SELECT created_at FROM wa_messages WHERE conversation_id=c.id ORDER BY created_at DESC LIMIT 1),c.updated_at) DESC").all();
+  await ensureInbox();
+  const rows=await env.DB.prepare("SELECT t.phone id,t.phone wa_id,t.display_name contact_name,'WhatsApp' form_title,'new' state,(SELECT body FROM wa_inbox_messages m WHERE m.phone=t.phone ORDER BY m.created_at DESC,m.id DESC LIMIT 1) last_message,(SELECT direction FROM wa_inbox_messages m WHERE m.phone=t.phone ORDER BY m.created_at DESC,m.id DESC LIMIT 1) last_direction,(SELECT created_at FROM wa_inbox_messages m WHERE m.phone=t.phone ORDER BY m.created_at DESC,m.id DESC LIMIT 1) last_message_at,(SELECT COUNT(*) FROM wa_inbox_messages m WHERE m.phone=t.phone AND m.direction='in') incoming_count FROM wa_inbox_threads t ORDER BY COALESCE((SELECT created_at FROM wa_inbox_messages m WHERE m.phone=t.phone ORDER BY m.created_at DESC,m.id DESC LIMIT 1),t.updated_at) DESC").all();
   return j(rows.results||[]);
+ }
+ if(p==="/api/admin/whatsapp/inbox/start"&&req.method==="POST"){
+  await ensureInbox();const b=await req.json(),phone=String(b.phone||"").replace(/\D/g,""),name=String(b.name||"").trim();
+  if(phone.length<7||phone.length>15)return j({error:"Enter a valid international phone number."},400);
+  await env.DB.prepare("INSERT INTO wa_inbox_threads(phone,display_name) VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE wa_inbox_threads.display_name END,updated_at=datetime('now')").bind(phone,name).run();
+  return j({ok:true,id:phone,wa_id:phone,contact_name:name,form_title:"WhatsApp",state:"new"});
  }
  const inboxMatch=p.match(/^\/api\/admin\/whatsapp\/inbox\/([^/]+)$/);
  if(inboxMatch&&req.method==="GET"){
-  const conversationId=decodeURIComponent(inboxMatch[1]);
-  const conversation=await env.DB.prepare("SELECT c.id,c.wa_id,c.state,s.contact_name,f.title form_title FROM conversations c LEFT JOIN submissions s ON s.id=c.submission_id LEFT JOIN forms f ON f.id=c.form_id WHERE c.id=?").bind(conversationId).first();
+  await ensureInbox();const phone=decodeURIComponent(inboxMatch[1]);
+  const conversation=await env.DB.prepare("SELECT phone id,phone wa_id,display_name contact_name,'WhatsApp' form_title,'new' state FROM wa_inbox_threads WHERE phone=?").bind(phone).first();
   if(!conversation)return j({error:"Conversation not found"},404);
-  const rows=await env.DB.prepare("SELECT id,direction,message_type,body,created_at,message_id FROM wa_messages WHERE conversation_id=? ORDER BY created_at ASC,id ASC").bind(conversationId).all();
+  const rows=await env.DB.prepare("SELECT id,direction,message_type,body,created_at,message_id FROM wa_inbox_messages WHERE phone=? ORDER BY created_at ASC,id ASC").bind(phone).all();
   return j({conversation,messages:rows.results||[]});
  }
  if(inboxMatch&&req.method==="POST"){
-  const conversationId=decodeURIComponent(inboxMatch[1]);
-  const conversation=await env.DB.prepare("SELECT * FROM conversations WHERE id=?").bind(conversationId).first();
-  if(!conversation)return j({error:"Conversation not found"},404);
-  const input=await req.json();const body=String(input.body||"").trim();
-  if(!body)return j({error:"Message cannot be empty"},400);
+  await ensureInbox();const phone=decodeURIComponent(inboxMatch[1]),thread=await env.DB.prepare("SELECT phone FROM wa_inbox_threads WHERE phone=?").bind(phone).first();
+  if(!thread)return j({error:"Conversation not found"},404);
+  const input=await req.json(),body=String(input.body||"").trim();if(!body)return j({error:"Message cannot be empty"},400);
   try{
-   const result=await send(env,conversation.wa_id,{type:"text",text:{body}});
-   const messageId=result?.messages?.[0]?.id||null;
-   await env.DB.prepare("INSERT INTO wa_messages(id,conversation_id,direction,message_type,message_id,body) VALUES(?,?,'out','text',?,?)").bind(uid(),conversationId,messageId,body).run();
+   const result=await send(env,phone,{type:"text",text:{body}}),messageId=result?.messages?.[0]?.id||null;
+   await env.DB.prepare("INSERT INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out','text',?,?)").bind(uid(),phone,messageId,body).run();
+   await env.DB.prepare("UPDATE wa_inbox_threads SET updated_at=datetime('now') WHERE phone=?").bind(phone).run();
    return j({ok:true,message_id:messageId});
   }catch(error){console.error("WFORM_WHATSAPP_REPLY_ERROR",String(error?.message||error));return j({error:String(error?.message||error)},502)}
  }
