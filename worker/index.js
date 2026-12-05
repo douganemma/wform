@@ -91,10 +91,16 @@ async function wa(req,env){
      received.push(product.name+" (Qty "+item.quantity+")");
     }
    }
+   const businessProfileRow=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_business_profile'").first().catch(()=>null);
+   const businessProfile=dec(businessProfileRow?.setting_value)||{};
    if(received.length){
-    const acknowledgement="Thank you. We received your WhatsApp order request for "+received.join(", ")+". Our team will contact you here to confirm availability, delivery and payment.";
+    const acknowledgement=String(businessProfile.order_acknowledgement||"Thank you. We received your WhatsApp order request for {products}. Our team will contact you here to confirm availability, delivery and payment.").replaceAll("{products}",received.join(", "));
     const sent=await send(env,phone,{type:"text",text:{body:acknowledgement}});
     await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out','text',?,?)").bind(uid(),phone,sent?.messages?.[0]?.id||null,acknowledgement).run();
+   }else if(unavailable.length){
+    const unavailableMessage=businessProfile.out_of_stock_message||"Sorry, one or more products in your order are currently unavailable. Please contact our team for assistance.";
+    const sent=await send(env,phone,{type:"text",text:{body:unavailableMessage}});
+    await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out','text',?,?)").bind(uid(),phone,sent?.messages?.[0]?.id||null,unavailableMessage).run();
    }
    continue;
   }
@@ -327,6 +333,33 @@ export default {async fetch(req,env){
  if(p==="/api/public/forms"&&req.method==="GET")return j((await env.DB.prepare("SELECT id,title,slug,description FROM forms WHERE status='published'").all()).results);
  let pub=p.match(/^\/api\/public\/forms\/([^/]+)$/);if(pub&&req.method==="GET"){const f=await env.DB.prepare("SELECT * FROM forms WHERE slug=? AND status='published'").bind(pub[1]).first();return f?j({...f,fields:await getFields(env.DB,f.id)}):j({error:"Not found"},404)}
  if(p==="/api/public/submissions"&&req.method==="POST"){const b=await req.json(),f=await env.DB.prepare("SELECT * FROM forms WHERE slug=? AND status='published'").bind(b.slug).first();if(!f)return j({error:"Form not found"},404);if(!b.consent)return j({error:"Consent is required"},400);const fs=await getFields(env.DB,f.id),vals=b.values||{};for(const x of fs){const v=vals[x.field_key];if(x.required&&(v===undefined||v===null||v===""))return j({error:x.label+" is required"},400);if(v!==undefined&&["single_select","select","multi_select"].includes(x.type)){const a=Array.isArray(v)?v:[v],opts=dec(x.options_json)||[];if(a.some(z=>!opts.includes(z)))return j({error:"Invalid choice for "+x.label},400)}}const sid=uid();await env.DB.prepare("INSERT INTO submissions(id,form_id,source,contact_phone,contact_name,consent) VALUES(?,?,'web',?,?,1)").bind(sid,f.id,vals.phone||null,vals.full_name||null).run();for(const x of fs)if(Object.hasOwn(vals,x.field_key))await env.DB.prepare("INSERT INTO responses(id,submission_id,field_id,value_json) VALUES(?,?,?,?)").bind(uid(),sid,x.id,JSON.stringify(vals[x.field_key])).run();return j({ok:true,id:sid,message:f.confirmation_message},201)}
+ if(p==="/api/admin/whatsapp/business-profile"&&req.method==="GET"){
+  await ensureAppSettings(env.DB);
+  const row=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_business_profile'").first();
+  return j(dec(row?.setting_value)||{});
+ }
+ if(p==="/api/admin/whatsapp/business-profile"&&req.method==="PUT"){
+  const b=await req.json();
+  const fields=["business_name","business_category","about","description","email","website","address","opening_hours","welcome_message","order_acknowledgement","out_of_stock_message","away_message"];
+  const profile={};
+  for(const key of fields)profile[key]=String(b[key]||"").trim();
+  const limits={business_name:256,business_category:32,about:139,description:512,email:128,website:256,address:256,opening_hours:1000,welcome_message:4096,order_acknowledgement:4096,out_of_stock_message:4096,away_message:4096};
+  for(const [key,max] of Object.entries(limits))if(profile[key].length>max)return j({error:key.replaceAll("_"," ")+" is too long (maximum "+max+" characters)."},400);
+  if(profile.email&&!emailValid(profile.email))return j({error:"Enter a valid business email address."},400);
+  if(profile.website&&!/^https?:\/\//i.test(profile.website))return j({error:"Website must start with https://."},400);
+  await ensureAppSettings(env.DB);
+  await env.DB.prepare("INSERT INTO app_settings(setting_key,setting_value,updated_at) VALUES('whatsapp_business_profile',?,datetime('now')) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=datetime('now')").bind(JSON.stringify(profile)).run();
+  let metaSync={attempted:false,ok:false,message:"Saved in W-Form. Business name and opening hours must be changed in WhatsApp Manager."};
+  if(env.WA_PHONE_NUMBER_ID&&env.WA_ACCESS_TOKEN){
+   const graphPayload={messaging_product:"whatsapp",vertical:profile.business_category||"OTHER"};for(const key of ["about","address","description","email"])if(profile[key])graphPayload[key]=profile[key];if(profile.website)graphPayload.websites=[profile.website];
+   try{
+    const response=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.WA_PHONE_NUMBER_ID+"/whatsapp_business_profile",{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN,"content-type":"application/json"},body:JSON.stringify(graphPayload)});
+    const result=await response.json();
+    metaSync={attempted:true,ok:response.ok,message:response.ok?"WhatsApp Business profile details sent to Meta successfully.":String(result.error?.message||"Meta could not update the business profile.")};
+   }catch(error){metaSync={attempted:true,ok:false,message:"Saved in W-Form, but Meta profile update failed: "+String(error?.message||error)}}
+  }
+  return j({ok:true,profile,meta_sync:metaSync});
+ }
  if(p==="/api/admin/whatsapp/settings"&&req.method==="GET"){await ensureAppSettings(env.DB);const row=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_consent_message'").first();const enabled=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_forms_enabled'").first();return j({consent_message:row?.setting_value||"Welcome to {form_title}. I will guide you through the registration one question at a time.\n\nReply YES to agree that your answers and phone number may be used for this registration. Reply NO to cancel. You can type SKIP to skip a question, BACK to return to the previous question, REPEAT to hear a question again, HELP for instructions, or STOP to opt out. Send FORMS to see other published forms.",whatsapp_forms_enabled:enabled?.setting_value!=="false"});}
  if(p==="/api/admin/whatsapp/settings"&&req.method==="PUT"){const b=await req.json();await ensureAppSettings(env.DB);if(typeof b.whatsapp_forms_enabled==="boolean")await env.DB.prepare("INSERT INTO app_settings(setting_key,setting_value,updated_at) VALUES('whatsapp_forms_enabled',?,datetime('now')) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=datetime('now')").bind(String(b.whatsapp_forms_enabled)).run();const message=String(b.consent_message||"").trim();if(!message&&typeof b.whatsapp_forms_enabled==="boolean")return j({ok:true,whatsapp_forms_enabled:b.whatsapp_forms_enabled});if(!message)return j({error:"The consent message cannot be empty."},400);if(message.length>4096)return j({error:"The consent message must be 4,096 characters or fewer."},400);await ensureAppSettings(env.DB);await env.DB.prepare("INSERT INTO app_settings(setting_key,setting_value,updated_at) VALUES('whatsapp_consent_message',?,datetime('now')) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=datetime('now')").bind(message).run();const enabled=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_forms_enabled'").first();return j({ok:true,consent_message:message,whatsapp_forms_enabled:enabled?.setting_value!=="false"});}
  if(p==="/api/admin/overview"){const a=await env.DB.prepare("SELECT COUNT(*) n FROM submissions").first(),b=await env.DB.prepare("SELECT COUNT(*) n FROM forms WHERE status='published'").first(),c=await env.DB.prepare("SELECT COUNT(*) n FROM submissions WHERE date(created_at)=date('now')").first();return j({submissions:a.n,forms:b.n,today:c.n})}
