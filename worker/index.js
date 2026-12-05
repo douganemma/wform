@@ -186,7 +186,42 @@ async function wa(req,env){
  return new Response("EVENT_RECEIVED");
 }
 export default {async fetch(req,env){
- const u=new URL(req.url),p=u.pathname;if(p==="/api/health")return j({ok:true,app:"W-Form"});if(p==="/webhooks/whatsapp")return wa(req,env);
+ const u=new URL(req.url),p=u.pathname;if(p==="/feeds/meta-products.csv"&&req.method==="GET"){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  const products=(await env.DB.prepare("SELECT id,name,description,price,currency,image_url,category,brand,availability,slug FROM products WHERE status='published' ORDER BY name COLLATE NOCASE").all()).results||[];
+  let displayPhone=String(env.WA_DISPLAY_PHONE_NUMBER||"").replace(/[^0-9]/g,"");
+  if(!displayPhone&&env.WA_PHONE_NUMBER_ID&&env.WA_ACCESS_TOKEN){
+   try{
+    const numberResponse=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.WA_PHONE_NUMBER_ID+"?fields=display_phone_number",{headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN}});
+    const numberData=await numberResponse.json();
+    displayPhone=String(numberData.display_phone_number||"").replace(/[^0-9]/g,"");
+   }catch{}
+  }
+  if(!displayPhone)return new Response("WhatsApp display number could not be retrieved. Configure WA_DISPLAY_PHONE_NUMBER for the product feed.",{status:503,headers:{"content-type":"text/plain; charset=utf-8","cache-control":"no-store"}});
+  const headers=["id","title","description","availability","condition","link","image_link","brand","price","google_product_category","fb_product_category","quantity_to_sell_on_facebook","sale_price","sale_price_effective_date","item_group_id","gender","color","size","age_group","material","pattern","shipping","shipping_weight","offer_disclaimer","offer_disclaimer_url","video[0].url","video[0].tag[0]","address.city","address.country","address.neighborhoods","address.postal_code","address.region","address.street_address","gtin","product_tags[0]","product_tags[1]","availability_polygon_coordinates[0].latitude","availability_polygon_coordinates[0].longitude","availability_polygon_coordinates[1].latitude","availability_polygon_coordinates[1].longitude","availability_polygon_coordinates[2].latitude","availability_polygon_coordinates[2].longitude","availability_polygon_coordinates[3].latitude","availability_polygon_coordinates[3].longitude","availability_circle_origin.latitude","availability_circle_origin.longitude","availability_circle_radius_unit","availability_circle_radius","style[0]"];
+  const esc=value=>'"'+String(value??"").replace(/"/g,'""')+'"';
+  const lines=[headers.map(esc).join(",")];
+  for(const product of products){
+   const currency=String(product.currency||"GHS").toUpperCase();
+   const category=String(product.category||"General").trim();
+   const message="Hello, I would like to order: "+product.name+" ("+currency+" "+Number(product.price).toFixed(2)+").";
+   const link="https://wa.me/"+displayPhone+"?text="+encodeURIComponent(message);
+   const values={
+    id:product.id,title:product.name,description:product.description||product.name,
+    availability:product.availability==="out of stock"?"out of stock":"in stock",
+    condition:"new",link,image_link:product.image_url,brand:product.brand||"Unbranded",
+    price:Number(product.price).toFixed(2)+" "+currency,
+    google_product_category:category,fb_product_category:category,
+    "address.city":"Cape Coast","address.country":"Ghana",
+    "availability_circle_origin.latitude":"5.1315",
+    "availability_circle_origin.longitude":"-1.2795",
+    availability_circle_radius_unit:"km",availability_circle_radius:"700"
+   };
+   lines.push(headers.map(key=>esc(values[key]??"")).join(","));
+  }
+  return new Response(lines.join(String.fromCharCode(13,10)),{headers:{"content-type":"text/csv; charset=utf-8","content-disposition":'attachment; filename="wform-meta-products.csv"',"cache-control":"no-store, max-age=0, must-revalidate","pragma":"no-cache"}});
+ }
+ if(p==="/api/health")return j({ok:true,app:"W-Form"});if(p==="/webhooks/whatsapp")return wa(req,env);
  if(p==="/api/auth/status"&&req.method==="GET"){await authReady(env.DB);const row=await env.DB.prepare("SELECT COUNT(*) n FROM admin_users").first();return j({configured:row.n>0,setupRequired:row.n===0,session:!!(await currentAdmin(req,env)),ready:!!env.SESSION_SECRET});}
  if(p==="/api/auth/setup"&&req.method==="POST"){await authReady(env.DB);if(!env.SESSION_SECRET)return j({error:"Initial setup is not configured. Please contact the site administrator."},503);const count=await env.DB.prepare("SELECT COUNT(*) n FROM admin_users").first();if(count.n)return j({error:"Administrator setup has already been completed."},409);const b=await req.json(),email=String(b.email||"").toLowerCase().trim(),password=String(b.password||""),token=String(b.setup_token||"");if(token!=="1234")return j({error:"Temporary passcode is incorrect."},403);if(!emailValid(email))return j({error:"Enter a valid email address."},400);if(password!=="1234")return j({error:"Use the temporary passcode 1234 for first-time setup."},400);const salt=crypto.getRandomValues(new Uint8Array(16)),id=uid();try{await env.DB.prepare("INSERT INTO admin_users(id,email,password_hash,password_salt,must_change_password) VALUES(?,?,?,?,1)").bind(id,email,await passwordHash(password,salt),b64u(salt)).run()}catch(error){const diagnostic=String(error?.message||error||"Unknown setup failure").replace(/[\\r\\n]+/g," ").slice(0,240);console.error("Admin setup database insert failed:",diagnostic);return j({error:"Administrator save failed: "+diagnostic},500)}return authResponse({id,email},env);}
  if(p==="/api/auth/login"&&req.method==="POST"){await authReady(env.DB);if(!env.SESSION_SECRET)return j({error:"Native login is not configured. Add SESSION_SECRET to Worker secrets."},503);const ip=await authIpKey(req),now=Math.floor(Date.now()/1000),attempt=await env.DB.prepare("SELECT attempts,window_start,locked_until FROM auth_login_attempts WHERE ip_hash=?").bind(ip).first();if(attempt?.locked_until>now)return j({error:"Too many unsuccessful attempts. Try again in 15 minutes."},429);const b=await req.json(),email=String(b.email||"").toLowerCase().trim(),password=String(b.password||"");if(!email||!password||password.length>1024)return j({error:"Enter your email and password."},400);const user=await env.DB.prepare("SELECT * FROM admin_users WHERE email=?").bind(email).first();const valid=user&&secureEqual(await passwordHash(password,fromB64u(user.password_salt)),user.password_hash);if(!valid){const within=attempt&&now-attempt.window_start<900,attempts=within?attempt.attempts+1:1,windowStart=within?attempt.window_start:now,lockedUntil=attempts>=8?now+900:0;await env.DB.prepare("INSERT INTO auth_login_attempts(ip_hash,attempts,window_start,locked_until) VALUES(?,?,?,?) ON CONFLICT(ip_hash) DO UPDATE SET attempts=excluded.attempts,window_start=excluded.window_start,locked_until=excluded.locked_until").bind(ip,attempts,windowStart,lockedUntil).run();return j({error:lockedUntil?"Too many unsuccessful attempts. Try again in 15 minutes.":"Email or password is incorrect."},lockedUntil?429:401);}await env.DB.prepare("DELETE FROM auth_login_attempts WHERE ip_hash=?").bind(ip).run();return authResponse(user,env);}
@@ -223,59 +258,6 @@ export default {async fetch(req,env){
  }
  if(productMatch&&req.method==="DELETE"){
   const id=decodeURIComponent(productMatch[1]);await env.DB.prepare("DELETE FROM products WHERE id=?").bind(id).run();return j({ok:true});
- }
- const productSync=p.match(/^\/api\/admin\/products\/([^/]+)\/sync$/);
- if(productSync&&req.method==="POST"){
-  const id=decodeURIComponent(productSync[1]),product=await env.DB.prepare("SELECT * FROM products WHERE id=?").bind(id).first();
-  if(!product)return j({error:"Product not found."},404);
-  if(!env.META_CATALOG_ID||!env.WA_ACCESS_TOKEN)return j({error:"Meta catalogue sync is not configured. Check META_CATALOG_ID and WA_ACCESS_TOKEN Worker settings."},503);
-  const categoryText=[product.category,product.name].filter(Boolean).join(" ").toLowerCase();
-  // Use exact Google Product Taxonomy IDs for Meta's category parameter.
-  const metaCategory=/shoe|sneaker|footwear/.test(categoryText)?"187":/backpack/.test(categoryText)?"100":/watch/.test(categoryText)?"201":/headphone|audio|electronic/.test(categoryText)?"543626":/fashion|clothing|wear|dress/.test(categoryText)?"1604":/bag|luggage/.test(categoryText)?"5181":"536";
-  // Ghana-wide service area, represented as a polygon rather than a radius around Cape Coast.
-  // Coordinates are WGS84 latitude/longitude. Meta feed columns map to
-  // availability_polygon_coordinates[n].latitude / .longitude.
-  const ghanaCoverage=[
-   {latitude:11.018681748900804,longitude:0.023802524423701},
-   {latitude:10.706917832883931,longitude:-0.049784715159944},
-   {latitude:10.19121287682718,longitude:0.367579990245389},
-   {latitude:9.465003973829482,longitude:0.365900506195885},
-   {latitude:8.677222601756014,longitude:0.461191847342121},
-   {latitude:8.31246450442383,longitude:0.712029249686879},
-   {latitude:7.411744289576475,longitude:0.490957472342245},
-   {latitude:6.914358628767189,longitude:0.570384148774849},
-   {latitude:6.279978745952149,longitude:0.836931186536333},
-   {latitude:5.928837388528876,longitude:1.060121697604927},
-   {latitude:5.343472601742675,longitude:-0.507637905265938},
-   {latitude:5.000547797053812,longitude:-1.063624640294194},
-   {latitude:4.710462144383371,longitude:-1.964706590167594},
-   {latitude:4.994475816259509,longitude:-2.856125047202397},
-   {latitude:5.38905121502411,longitude:-2.81070146321784},
-   {latitude:6.250471503113502,longitude:-3.244370083011262},
-   {latitude:7.379704901555513,longitude:-2.983584967450327},
-   {latitude:8.219627793811483,longitude:-2.562189500326241},
-   {latitude:9.642460842319778,longitude:-2.827496303712707},
-   {latitude:10.395334784380083,longitude:-2.963896246747112},
-   {latitude:10.962690334512558,longitude:-2.940409308270461},
-   {latitude:11.009819240762738,longitude:-1.203357713211432},
-   {latitude:10.936929633015055,longitude:-0.761575893548183},
-   {latitude:11.098340969278722,longitude:-0.438701544588582},
-   {latitude:11.018681748900804,longitude:0.023802524423701}
-  ];
-  const payload={retailer_id:product.id,name:product.name,description:product.description||product.name,category:metaCategory,availability:product.availability==="out of stock"?"out of stock":"in stock",condition:"new",price:Math.round(Number(product.price)*100),currency:String(product.currency||"GHS").toUpperCase(),image_url:product.image_url,availability_polygon_coordinates:ghanaCoverage,...(product.brand?{brand:product.brand}:{}),...(product.category?{product_type:String(product.category).slice(0,750)}:{})};
-  const endpoint="https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.META_CATALOG_ID+"/products?allow_upsert=true";
-  const response=await fetch(endpoint,{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN,"content-type":"application/json"},body:JSON.stringify(payload)});
-  const data=await response.json().catch(()=>({}));
-  if(!response.ok){
-   const metaError=data.error&&typeof data.error==="object"?data.error:{};
-   const errorParts=[metaError.message||"Meta catalogue rejected this product.",metaError.error_user_title?("Title: "+metaError.error_user_title):"",metaError.error_user_msg?("Details: "+metaError.error_user_msg):"",metaError.code!==undefined?("Meta code: "+metaError.code):"",metaError.error_subcode!==undefined?("Subcode: "+metaError.error_subcode):"",metaError.fbtrace_id?("Trace ID: "+metaError.fbtrace_id):""];
-   const error=errorParts.filter(Boolean).join(" | ").slice(0,1500);
-   console.error("WFORM_META_CATALOG_SYNC_ERROR",JSON.stringify({productId:id,type:metaError.type||null,code:metaError.code??null,error_subcode:metaError.error_subcode??null,message:metaError.message||null,error_user_title:metaError.error_user_title||null,error_user_msg:metaError.error_user_msg||null,fbtrace_id:metaError.fbtrace_id||null}));
-   await env.DB.prepare("UPDATE products SET meta_sync_status='error',meta_sync_error=?,updated_at=datetime('now') WHERE id=?").bind(error,id).run();
-   return j({error,details:metaError,meta_sync_status:"error"},502);
-  }
-  await env.DB.prepare("UPDATE products SET meta_product_id=?,meta_sync_status='synced',meta_sync_error=NULL,updated_at=datetime('now') WHERE id=?").bind(data.id||data.product_id||null,id).run();
-  return j({ok:true,meta_sync_status:"synced",meta_product_id:data.id||data.product_id||null});
  }
  if(p==="/api/public/forms"&&req.method==="GET")return j((await env.DB.prepare("SELECT id,title,slug,description FROM forms WHERE status='published'").all()).results);
  let pub=p.match(/^\/api\/public\/forms\/([^/]+)$/);if(pub&&req.method==="GET"){const f=await env.DB.prepare("SELECT * FROM forms WHERE slug=? AND status='published'").bind(pub[1]).first();return f?j({...f,fields:await getFields(env.DB,f.id)}):j({error:"Not found"},404)}
