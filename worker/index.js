@@ -262,9 +262,17 @@ export default {async fetch(req,env){
    {latitude:11.098340969278722,longitude:-0.438701544588582},
    {latitude:11.018681748900804,longitude:0.023802524423701}
   ];
-  const payload={retailer_id:product.id,name:product.name,description:product.description||product.name,category:metaCategory,availability:product.availability==="out of stock"?"out of stock":"in stock",condition:"new",price:Math.round(Number(product.price)*100),currency:String(product.currency||"GHS").toUpperCase(),image_url:product.image_url,availability_polygon_coordinates:ghanaCoverage,...(product.brand?{brand:product.brand}:{}),...(product.category?{product_type:String(product.category).slice(0,750)}:{})};
+  const payload={retailer_id:product.id,name:product.name,description:product.description||product.name,category:metaCategory,availability:product.availability==="out of stock"?"out of stock":"in stock",condition:"new",price:Math.round(Number(product.price)*100),currency:String(product.currency||"GHS").toUpperCase(),image_url:product.image_url,...(product.brand?{brand:product.brand}:{}),...(product.category?{product_type:String(product.category).slice(0,750)}:{})};
   const endpoint="https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.META_CATALOG_ID+"/products?allow_upsert=true";
-  const response=await fetch(endpoint,{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN,"content-type":"application/json"},body:JSON.stringify(payload)});
+  // Meta's locality feed attributes use dotted column names, not a JSON polygon array.
+  // Cape Coast is the dispatch origin; a 700 km radius covers Ghana nationwide.
+  const form=new URLSearchParams();
+  for(const [key,value] of Object.entries(payload))form.set(key,String(value));
+  form.set("availability_circle_origin.latitude","5.1315");
+  form.set("availability_circle_origin.longitude","-1.2795");
+  form.set("availability_circle_radius_unit","m");
+  form.set("availability_circle_radius","700000");
+  const response=await fetch(endpoint,{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN,"content-type":"application/x-www-form-urlencoded"},body:form.toString()});
   const data=await response.json().catch(()=>({}));
   if(!response.ok){
    const metaError=data.error&&typeof data.error==="object"?data.error:{};
