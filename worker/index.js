@@ -358,6 +358,18 @@ export default {async fetch(req,env){
    return j({ok:true,recipient:last.wa_id,message_id:messageId,meta_accepted:true});
   }catch(error){console.error("WFORM_WHATSAPP_TEST_ERROR",String(error?.message||error));return j({ok:false,error:String(error?.message||error),meta_accepted:false},502)}
  }
+ if(p==="/api/admin/orders"&&req.method==="GET"){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS whatsapp_orders(id TEXT PRIMARY KEY,product_id TEXT NOT NULL,product_name TEXT NOT NULL,customer_phone TEXT NOT NULL,customer_name TEXT DEFAULT '',quantity INTEGER NOT NULL DEFAULT 1,unit_price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',status TEXT NOT NULL DEFAULT 'new',whatsapp_message_id TEXT UNIQUE,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  return j((await env.DB.prepare("SELECT * FROM whatsapp_orders ORDER BY created_at DESC LIMIT 1000").all()).results||[]);
+ }
+ const orderRoute=p.match(/^\/api\/admin\/orders\/([^/]+)$/);
+ if(orderRoute&&req.method==="PATCH"){
+  const body=await req.json(),status=String(body.status||"");
+  if(!["new","confirmed","processing","completed","cancelled"].includes(status))return j({error:"Choose a valid order status."},400);
+  const result=await env.DB.prepare("UPDATE whatsapp_orders SET status=?,updated_at=datetime('now') WHERE id=?").bind(status,decodeURIComponent(orderRoute[1])).run();
+  if(!result.meta.changes)return j({error:"Order not found."},404);
+  return j({ok:true,status});
+ }
  if(p==="/api/admin/whatsapp/inbox"&&req.method==="GET"){
   const rows=await env.DB.prepare("SELECT c.id,c.wa_id,c.state,c.updated_at,s.contact_name,f.title form_title,(SELECT body FROM wa_messages WHERE conversation_id=c.id ORDER BY created_at DESC LIMIT 1) last_message,(SELECT direction FROM wa_messages WHERE conversation_id=c.id ORDER BY created_at DESC LIMIT 1) last_direction,(SELECT created_at FROM wa_messages WHERE conversation_id=c.id ORDER BY created_at DESC LIMIT 1) last_message_at,(SELECT COUNT(*) FROM wa_messages WHERE conversation_id=c.id AND direction='in') incoming_count FROM conversations c LEFT JOIN submissions s ON s.id=c.submission_id LEFT JOIN forms f ON f.id=c.form_id ORDER BY COALESCE((SELECT created_at FROM wa_messages WHERE conversation_id=c.id ORDER BY created_at DESC LIMIT 1),c.updated_at) DESC").all();
   return j(rows.results||[]);
