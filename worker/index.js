@@ -431,9 +431,28 @@ export default {async fetch(req,env){
  if(orderRoute&&req.method==="PATCH"){
   const body=await req.json(),status=String(body.status||"");
   if(!["new","confirmed","processing","completed","cancelled"].includes(status))return j({error:"Choose a valid order status."},400);
-  const result=await env.DB.prepare("UPDATE whatsapp_orders SET status=?,updated_at=datetime('now') WHERE id=?").bind(status,decodeURIComponent(orderRoute[1])).run();
-  if(!result.meta.changes)return j({error:"Order not found."},404);
-  return j({ok:true,status});
+  const id=decodeURIComponent(orderRoute[1]);
+  const order=await env.DB.prepare("SELECT * FROM whatsapp_orders WHERE id=?").bind(id).first();
+  if(!order)return j({error:"Order not found."},404);
+  if(order.status===status)return j({ok:true,status,notification_sent:true,unchanged:true});
+  await env.DB.prepare("UPDATE whatsapp_orders SET status=?,updated_at=datetime('now') WHERE id=?").bind(status,id).run();
+  const labels={new:"New",confirmed:"Confirmed",processing:"Processing",completed:"Completed",cancelled:"Cancelled"};
+  const amount=(Number(order.unit_price)*Number(order.quantity||1)).toFixed(2);
+  const message="Order status update\n\nYour order for "+order.product_name+" (Qty: "+Number(order.quantity||1)+") is now: "+labels[status]+".\nOrder total: "+String(order.currency||"GHS")+" "+amount+".\n\nThank you for shopping with us. Reply to this message if you have any questions.";
+  try{
+   const sent=await send(env,order.customer_phone,{type:"text",text:{body:message}});
+   const messageId=sent?.messages?.[0]?.id||null;
+   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_threads(phone TEXT PRIMARY KEY,display_name TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_messages(id TEXT PRIMARY KEY,phone TEXT NOT NULL,direction TEXT NOT NULL,message_type TEXT DEFAULT 'text',message_id TEXT UNIQUE,body TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+   await env.DB.prepare("INSERT INTO wa_inbox_threads(phone,display_name) VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE wa_inbox_threads.display_name END,updated_at=datetime('now')").bind(order.customer_phone,order.customer_name||"").run();
+   await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out','text',?,?)").bind(uid(),order.customer_phone,messageId,message).run();
+   await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,?,'text',?,?)").bind(uid(),order.customer_phone,message,messageId).run();
+   return j({ok:true,status,notification_sent:true});
+  }catch(error){
+   console.error("WFORM_ORDER_STATUS_NOTIFICATION_ERROR",String(error?.message||error));
+   return j({ok:true,status,notification_sent:false,notification_error:String(error?.message||"WhatsApp could not send the status update.")});
+  }
  }
  const ensureInbox=async()=>{
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_threads(phone TEXT PRIMARY KEY,display_name TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
