@@ -303,7 +303,9 @@ export default {async fetch(req,env){
  }
  if(p==="/api/admin/products"&&req.method==="GET"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
-  return j((await env.DB.prepare("SELECT * FROM products ORDER BY created_at DESC").all()).results||[]);
+  try{await env.DB.prepare("ALTER TABLE products ADD COLUMN images_json TEXT DEFAULT '[]'").run()}catch{}
+  const rows=(await env.DB.prepare("SELECT * FROM products ORDER BY created_at DESC").all()).results||[];
+  return j(rows.map(row=>({...row,images:JSON.parse(row.images_json||"[]")})));
  }
  if(p==="/api/admin/products"&&req.method==="POST"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
@@ -314,7 +316,7 @@ export default {async fetch(req,env){
   if(!/^https:\/\//i.test(image)||image.length>2048)return j({error:"Product image must be a public HTTPS image URL."},400);
   if(!/^[A-Z]{3}$/.test(currency))return j({error:"Currency must be a 3-letter ISO code, e.g. GHS."},400);
   const id=uid(),availability=b.availability==="out of stock"?"out of stock":"in stock",status=b.status==="draft"?"draft":"published";
-  try{await env.DB.prepare("INSERT INTO products(id,slug,name,description,price,currency,image_url,category,brand,availability,status) VALUES(?,?,?,?,?,?,?,?,?,?,?)").bind(id,productSlug,name,description,price,currency,image,String(b.category||"").slice(0,100),String(b.brand||"").slice(0,100),availability,status).run()}catch(e){return j({error:"Could not save product. Check that its URL/slug is unique."},409)}
+  try{await env.DB.prepare("INSERT INTO products(id,slug,name,description,price,currency,image_url,images_json,category,brand,availability,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,productSlug,name,description,price,currency,(Array.isArray(b.images)&&b.images[0])||image,JSON.stringify(Array.isArray(b.images)?b.images:[image]),String(b.category||"").slice(0,100),String(b.brand||"").slice(0,100),availability,status).run()}catch(e){return j({error:"Could not save product. Check that its URL/slug is unique."},409)}
   return j({ok:true,id,meta_sync_status:"pending"},201);
  }
  const productMatch=p.match(/^\/api\/admin\/products\/([^/]+)$/);
@@ -324,7 +326,7 @@ export default {async fetch(req,env){
   if(!Number.isFinite(price)||price<0)return j({error:"Enter a valid product price."},400);
   if(!/^https:\/\//i.test(image)||image.length>2048)return j({error:"Product image must be a public HTTPS image URL."},400);
   if(!/^[A-Z]{3}$/.test(currency))return j({error:"Currency must be a 3-letter ISO code, e.g. GHS."},400);
-  try{const result=await env.DB.prepare("UPDATE products SET slug=?,name=?,description=?,price=?,currency=?,image_url=?,category=?,brand=?,availability=?,status=?,updated_at=datetime('now'),meta_sync_status='pending',meta_sync_error=NULL WHERE id=?").bind(productSlug,name,description,price,currency,image,String(b.category||"").slice(0,100),String(b.brand||"").slice(0,100),b.availability==="out of stock"?"out of stock":"in stock",b.status==="draft"?"draft":"published",id).run();if(!result.meta.changes)return j({error:"Product not found."},404)}catch(e){return j({error:"Could not update product. Check that its slug is unique."},409)}
+  try{const result=await env.DB.prepare("UPDATE products SET slug=?,name=?,description=?,price=?,currency=?,image_url=?,images_json=?,category=?,brand=?,availability=?,status=?,updated_at=datetime('now'),meta_sync_status='pending',meta_sync_error=NULL WHERE id=?").bind(productSlug,name,description,price,currency,(Array.isArray(b.images)&&b.images[0])||image,JSON.stringify(Array.isArray(b.images)?b.images:[image]),String(b.category||"").slice(0,100),String(b.brand||"").slice(0,100),b.availability==="out of stock"?"out of stock":"in stock",b.status==="draft"?"draft":"published",id).run();if(!result.meta.changes)return j({error:"Product not found."},404)}catch(e){return j({error:"Could not update product. Check that its slug is unique."},409)}
   return j({ok:true,id,meta_sync_status:"pending"});
  }
  if(productMatch&&req.method==="DELETE"){
