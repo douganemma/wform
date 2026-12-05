@@ -477,6 +477,7 @@ export default {async fetch(req,env){
  const carouselMatch=p.match(/^\/api\/admin\/whatsapp\/inbox\/([^/]+)\/carousel$/);
  if(carouselMatch&&req.method==="POST"){
   await ensureInbox();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   const phone=decodeURIComponent(carouselMatch[1]);
   const thread=await env.DB.prepare("SELECT phone FROM wa_inbox_threads WHERE phone=?").bind(phone).first();
   if(!thread)return j({error:"Conversation not found."},404);
