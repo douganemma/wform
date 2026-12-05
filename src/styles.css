@@ -22,3 +22,15 @@
 @media(max-width:560px){.shop-hero{padding:48px 18px}.shop-main{padding:28px 14px 48px}.shop-grid{grid-template-columns:1fr 1fr;gap:10px}.shop-product-body{padding:11px}.shop-product-body h3{font-size:13px}.shop-product-body>p{font-size:10px}.shop-product-bottom{align-items:flex-start;gap:5px;flex-direction:column}.shop-product-bottom button{width:100%;justify-content:center}.shop-cart-panel{padding:16px}.product-builder{display:block}}
 
 .toggle-row{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:14px 0}.toggle-row b,.toggle-row small{display:block}.toggle-row small{color:#858b9a;font-size:11px;margin-top:4px}.toggle-row input{width:22px;height:22px;accent-color:#6558df;cursor:pointer}.product-builder input[type=file]{display:block;width:100%;padding:12px;border:1px dashed #d6d9e3;border-radius:8px;background:#fafbfc}.product-image-preview{display:block;max-width:180px;max-height:180px;object-fit:contain;border:1px solid #eceef3;border-radius:8px;margin:10px 0}
+.chat-compose-tools{display:flex;justify-content:flex-start;padding:10px 14px 0;background:#fff}
+.product-carousel-picker{margin:10px 14px;padding:16px;max-height:48vh;overflow:auto}
+.chat-product-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin:12px 0}
+.chat-product-option{display:flex;align-items:center;gap:9px;padding:9px;border:1px solid #e3e6ee;border-radius:10px;cursor:pointer;min-width:0}
+.chat-product-option.chosen{border-color:#6558df;background:#f5f3ff}
+.chat-product-option input{width:16px;height:16px;flex:0 0 auto;accent-color:#6558df}
+.chat-product-option img{width:48px;height:48px;object-fit:cover;border-radius:7px;background:#f1f2f5;flex:0 0 auto}
+.chat-product-option span{display:flex;flex-direction:column;min-width:0;gap:4px}
+.chat-product-option b,.chat-product-option small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-product-option b{font-size:12px}
+.chat-product-option small{font-size:11px;color:#7b8190}
+@media(max-width:560px){.product-carousel-picker{margin:8px;padding:12px}.chat-product-grid{grid-template-columns:1fr 1fr}.chat-product-option{padding:7px;gap:6px}.chat-product-option img{width:38px;height:38px}}
