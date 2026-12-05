@@ -69,6 +69,7 @@ async function wa(req,env){
   const messageId=m.id;
   if(!phone)continue;
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_threads(phone TEXT PRIMARY KEY,display_name TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  await env.DB.prepare("ALTER TABLE wa_inbox_threads ADD COLUMN ai_paused INTEGER NOT NULL DEFAULT 0").run().catch(()=>{});
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_messages(id TEXT PRIMARY KEY,phone TEXT NOT NULL,direction TEXT NOT NULL,message_type TEXT DEFAULT 'text',message_id TEXT UNIQUE,body TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_contacts(id TEXT PRIMARY KEY,phone TEXT NOT NULL UNIQUE,name TEXT DEFAULT '',labels TEXT DEFAULT '',notes TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
@@ -115,8 +116,10 @@ async function wa(req,env){
   const isActiveForm=formsState?.setting_value!=="false"&&activeFormConversation&&!["complete","stopped"].includes(String(activeFormConversation.state||"").toLowerCase());
   const aiSetting=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_ai_enabled'").first().catch(()=>null);
   const aiEnabled=aiSetting?.setting_value!=="false";
+  const threadAIState=await env.DB.prepare("SELECT COALESCE(ai_paused,0) ai_paused FROM wa_inbox_threads WHERE phone=?").bind(phone).first().catch(()=>null);
+  const aiPaused=Number(threadAIState?.ai_paused||0)===1;
   const humanHandover=/^(human|agent|real person|speak to (a )?person|talk to (a )?human|customer service)$/i.test(text);
-  if(aiEnabled&&!humanHandover&&!/^(stop|unsubscribe)$/i.test(text)&&!explicitFormCommand&&!isActiveForm&&m.type==="text"&&text&&env.AI){
+  if(aiEnabled&&!aiPaused&&!humanHandover&&!/^(stop|unsubscribe)$/i.test(text)&&!explicitFormCommand&&!isActiveForm&&m.type==="text"&&text&&env.AI){
    try{
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_ai_usage(id TEXT PRIMARY KEY,phone TEXT NOT NULL,model TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
@@ -154,6 +157,19 @@ async function wa(req,env){
     }
    }catch(error){console.error("WFORM_AI_AUTO_REPLY_ERROR",JSON.stringify({error:String(error?.message||error).slice(0,300),phone:phone.slice(-4)}));}
   }
+  if(humanHandover){
+   await env.DB.prepare("UPDATE wa_inbox_threads SET ai_paused=1,updated_at=datetime('now') WHERE phone=?").bind(phone).run();
+   const handoverText="I’ll pause automatic replies for this chat so our team can assist you here.";
+   try{const sent=await send(env,phone,{type:"text",text:{body:handoverText}});await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,? ,'out','text',?,?)").bind(uid(),phone,sent?.messages?.[0]?.id||null,handoverText).run()}catch(error){console.error("WFORM_AI_HANDOVER_ACK_ERROR",String(error?.message||error))}
+   continue;
+  }
+  if(/^(stop|unsubscribe)$/i.test(text)&&!isActiveForm){
+   await env.DB.prepare("UPDATE wa_inbox_threads SET ai_paused=1,updated_at=datetime('now') WHERE phone=?").bind(phone).run();
+   const stopText="Automatic replies are now paused for this chat. You can contact our team here whenever you need help.";
+   try{const sent=await send(env,phone,{type:"text",text:{body:stopText}});await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,? ,'out','text',?,?)").bind(uid(),phone,sent?.messages?.[0]?.id||null,stopText).run()}catch(error){console.error("WFORM_AI_STOP_ACK_ERROR",String(error?.message||error))}
+   continue;
+  }
+  if(aiPaused&&!explicitFormCommand&&!isActiveForm)continue;
   const formSetting=formsState;
   // Registration must be fully paused when the admin switch is off.
   // Product orders are handled above; all other inbound messages stay in the inbox
@@ -552,10 +568,17 @@ export default {async fetch(req,env){
    return j({ok:true,message_id:messageId,products:products.length});
   }catch(error){console.error("WFORM_PRODUCT_CAROUSEL_ERROR",String(error?.message||error));return j({error:String(error?.message||"WhatsApp could not send the product carousel.")},502)}
  }
+ const inboxAIMatch=p.match(/^\/api\/admin\/whatsapp\/inbox\/([^/]+)\/ai$/);
+ if(inboxAIMatch&&req.method==="POST"){
+  await ensureInbox();await env.DB.prepare("ALTER TABLE wa_inbox_threads ADD COLUMN ai_paused INTEGER NOT NULL DEFAULT 0").run().catch(()=>{});
+  const phone=decodeURIComponent(inboxAIMatch[1]),b=await req.json();if(typeof b.paused!=="boolean")return j({error:"Choose whether AI should be paused."},400);
+  const result=await env.DB.prepare("UPDATE wa_inbox_threads SET ai_paused=?,updated_at=datetime('now') WHERE phone=?").bind(b.paused?1:0,phone).run();if(!result.meta.changes)return j({error:"Conversation not found."},404);return j({ok:true,ai_paused:b.paused});
+ }
  const inboxMatch=p.match(/^\/api\/admin\/whatsapp\/inbox\/([^/]+)$/);
  if(inboxMatch&&req.method==="GET"){
   await ensureInbox();const phone=decodeURIComponent(inboxMatch[1]);
-  const conversation=await env.DB.prepare("SELECT phone id,phone wa_id,display_name contact_name,'WhatsApp' form_title,'new' state FROM wa_inbox_threads WHERE phone=?").bind(phone).first();
+  await env.DB.prepare("ALTER TABLE wa_inbox_threads ADD COLUMN ai_paused INTEGER NOT NULL DEFAULT 0").run().catch(()=>{});
+  const conversation=await env.DB.prepare("SELECT phone id,phone wa_id,display_name contact_name,COALESCE(ai_paused,0) ai_paused,'WhatsApp' form_title,'new' state FROM wa_inbox_threads WHERE phone=?").bind(phone).first();
   if(!conversation)return j({error:"Conversation not found"},404);
   const rows=await env.DB.prepare("SELECT id,direction,message_type,body,created_at,message_id FROM wa_inbox_messages WHERE phone=? ORDER BY created_at ASC,id ASC").bind(phone).all();
   return j({conversation,messages:rows.results||[]});
