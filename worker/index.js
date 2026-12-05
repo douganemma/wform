@@ -232,7 +232,7 @@ export default {async fetch(req,env){
   for(const product of products){
    const currency=String(product.currency||"GHS").toUpperCase();
    const category=String(product.category||"General").trim();
-   const message="Hello, I would like to order: "+product.name+" ("+currency+" "+Number(product.price).toFixed(2)+").";
+   const message="Hello, I would like to order: "+product.name+" ("+currency+" "+Number(product.price).toFixed(2)+").\\nOrder reference: WFORM_ORDER:"+product.id;
    const link="https://wa.me/"+displayPhone+"?text="+encodeURIComponent(message);
    const values={
     id:product.id,title:product.name,description:product.description||product.name,
