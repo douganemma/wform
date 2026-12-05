@@ -250,6 +250,7 @@ export default {async fetch(req,env){
   return new Response(object.body,{headers});
  }if(p==="/feeds/meta-products.csv"&&req.method==="GET"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  try{await env.DB.prepare("ALTER TABLE products ADD COLUMN images_json TEXT DEFAULT '[]'").run()}catch{}
   const products=(await env.DB.prepare("SELECT id,name,description,price,currency,image_url,images_json,category,brand,availability,slug FROM products WHERE status='published' ORDER BY name COLLATE NOCASE").all()).results||[];
   let displayPhone=String(env.WA_DISPLAY_PHONE_NUMBER||"").replace(/[^0-9]/g,"");
   if(!displayPhone&&env.WA_PHONE_NUMBER_ID&&env.WA_ACCESS_TOKEN){
