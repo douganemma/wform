@@ -8,7 +8,9 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application"
   },
-  "ai": { "binding": "AI" },
+  "ai": {
+    "binding": "AI"
+  },
   "d1_databases": [
     {
       "binding": "DB",
@@ -22,5 +24,11 @@
     "WA_BUSINESS_ACCOUNT_ID": "390231060836292",
     "WA_PHONE_NUMBER_ID": "342896612248107",
     "META_APP_ID": "1013953047058135"
-  }
+  },
+  "r2_buckets": [
+    {
+      "binding": "PRODUCT_IMAGES",
+      "bucket_name": "wform-product-images"
+    }
+  ]
 }
