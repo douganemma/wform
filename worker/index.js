@@ -340,10 +340,10 @@ export default {async fetch(req,env){
  }
  if(p==="/api/admin/whatsapp/business-profile"&&req.method==="PUT"){
   const b=await req.json();
-  const fields=["business_name","about","description","email","website","address","opening_hours","welcome_message","order_acknowledgement","out_of_stock_message","away_message"];
+  const fields=["business_name","business_category","about","description","email","website","address","opening_hours","welcome_message","order_acknowledgement","out_of_stock_message","away_message"];
   const profile={};
   for(const key of fields)profile[key]=String(b[key]||"").trim();
-  const limits={business_name:256,about:139,description:512,email:254,website:2048,address:256,opening_hours:1000,welcome_message:4096,order_acknowledgement:4096,out_of_stock_message:4096,away_message:4096};
+  const limits={business_name:256,business_category:32,about:139,description:512,email:128,website:256,address:256,opening_hours:1000,welcome_message:4096,order_acknowledgement:4096,out_of_stock_message:4096,away_message:4096};
   for(const [key,max] of Object.entries(limits))if(profile[key].length>max)return j({error:key.replaceAll("_"," ")+" is too long (maximum "+max+" characters)."},400);
   if(profile.email&&!emailValid(profile.email))return j({error:"Enter a valid business email address."},400);
   if(profile.website&&!/^https:\/\//i.test(profile.website))return j({error:"Website must start with https://."},400);
@@ -351,7 +351,7 @@ export default {async fetch(req,env){
   await env.DB.prepare("INSERT INTO app_settings(setting_key,setting_value,updated_at) VALUES('whatsapp_business_profile',?,datetime('now')) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=datetime('now')").bind(JSON.stringify(profile)).run();
   let metaSync={attempted:false,ok:false,message:"Saved in W-Form. Business name and opening hours must be changed in WhatsApp Manager."};
   if(env.WA_PHONE_NUMBER_ID&&env.WA_ACCESS_TOKEN){
-   const graphPayload={messaging_product:"whatsapp",about:profile.about,address:profile.address,description:profile.description,email:profile.email,websites:profile.website?[profile.website]:[]};
+   const graphPayload={messaging_product:"whatsapp",about:profile.about,address:profile.address,description:profile.description,email:profile.email,websites:profile.website?[profile.website]:[],vertical:profile.business_category||"OTHER"};
    try{
     const response=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.WA_PHONE_NUMBER_ID+"/whatsapp_business_profile",{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN,"content-type":"application/json"},body:JSON.stringify(graphPayload)});
     const result=await response.json();
