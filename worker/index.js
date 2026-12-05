@@ -111,12 +111,15 @@ async function wa(req,env){
   if(!explicitFormCommand){
    activeFormConversation=await env.DB.prepare("SELECT state FROM conversations WHERE wa_id=? ORDER BY updated_at DESC LIMIT 1").bind(phone).first().catch(()=>null);
   }
-  const isActiveForm=activeFormConversation&&!["complete","stopped"].includes(String(activeFormConversation.state||"").toLowerCase());
+  const formsState=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_forms_enabled'").first().catch(()=>null);
+  const isActiveForm=formsState?.setting_value!=="false"&&activeFormConversation&&!["complete","stopped"].includes(String(activeFormConversation.state||"").toLowerCase());
   const aiSetting=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_ai_enabled'").first().catch(()=>null);
   const aiEnabled=aiSetting?.setting_value!=="false";
-  if(aiEnabled&&!explicitFormCommand&&!isActiveForm&&m.type==="text"&&text&&env.AI){
+  const humanHandover=/^(human|agent|real person|speak to (a )?person|talk to (a )?human|customer service)$/i.test(text);
+  if(aiEnabled&&!humanHandover&&!/^(stop|unsubscribe)$/i.test(text)&&!explicitFormCommand&&!isActiveForm&&m.type==="text"&&text&&env.AI){
    try{
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_ai_usage(id TEXT PRIMARY KEY,phone TEXT NOT NULL,model TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
     const products=(await env.DB.prepare("SELECT name,description,price,currency,availability,category FROM products WHERE status='published' ORDER BY name COLLATE NOCASE LIMIT 80").all()).results||[];
     const profileRow=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_business_profile'").first().catch(()=>null);
     const profile=dec(profileRow?.setting_value)||{};
@@ -151,7 +154,7 @@ async function wa(req,env){
     }
    }catch(error){console.error("WFORM_AI_AUTO_REPLY_ERROR",JSON.stringify({error:String(error?.message||error).slice(0,300),phone:phone.slice(-4)}));}
   }
-  const formSetting=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_forms_enabled'").first().catch(()=>null);
+  const formSetting=formsState;
   // Registration must be fully paused when the admin switch is off.
   // Product orders are handled above; all other inbound messages stay in the inbox
   // but must never enter form selection, create submissions, or send consent prompts.
