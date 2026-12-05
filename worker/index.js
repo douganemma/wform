@@ -382,7 +382,7 @@ export default {async fetch(req,env){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_messages(id TEXT PRIMARY KEY,phone TEXT NOT NULL,direction TEXT NOT NULL,message_type TEXT DEFAULT 'text',message_id TEXT UNIQUE,body TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   await env.DB.prepare("INSERT INTO wa_inbox_threads(phone,display_name,updated_at) SELECT c.wa_id,COALESCE(s.contact_name,''),COALESCE(c.updated_at,CURRENT_TIMESTAMP) FROM conversations c LEFT JOIN submissions s ON s.id=c.submission_id WHERE c.wa_id<>'' ON CONFLICT(phone) DO UPDATE SET display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE wa_inbox_threads.display_name END").run();
   await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body,created_at) SELECT m.id,c.wa_id,m.direction,m.message_type,m.message_id,m.body,m.created_at FROM wa_messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.wa_id<>''").run();
-  await env.DB.prepare("INSERT INTO wa_inbox_threads(phone,display_name) SELECT phone,COALESCE(name,'') FROM wa_contacts ON CONFLICT(phone) DO UPDATE SET display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE wa_inbox_threads.display_name END").run().catch(()=>{});
+  await env.DB.prepare("INSERT INTO wa_inbox_threads(phone,display_name) SELECT phone,COALESCE(name,'') FROM wa_contacts WHERE phone<>'' ON CONFLICT(phone) DO UPDATE SET display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE wa_inbox_threads.display_name END").run().catch(()=>{});
  };
  if(p==="/api/admin/whatsapp/inbox"&&req.method==="GET"){
   await ensureInbox();
