@@ -34,3 +34,92 @@
 .chat-product-option b{font-size:12px}
 .chat-product-option small{font-size:11px;color:#7b8190}
 @media(max-width:560px){.product-carousel-picker{margin:8px;padding:12px}.chat-product-grid{grid-template-columns:1fr 1fr}.chat-product-option{padding:7px;gap:6px}.chat-product-option img{width:38px;height:38px}}
+
+
+/* Full-screen WhatsApp inbox */
+.content:has(.whatsapp-workspace){max-width:none;height:calc(100vh - 70px);height:calc(100dvh - 70px);padding:0;overflow:hidden;display:flex;flex-direction:column}
+.content:has(.whatsapp-workspace)>.noticebar{position:absolute;top:78px;right:18px;z-index:20;max-width:min(520px,calc(100vw - 36px));box-shadow:0 8px 28px #252a3a18}
+.whatsapp-workspace{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;height:100%;background:#f7f8fc}
+.inbox-workspace-head{height:78px;flex:0 0 78px;padding:0 25px;background:#fff;border-bottom:1px solid #e9ebf1;display:flex;align-items:center;justify-content:space-between}
+.inbox-workspace-head .eyebrow{margin:0 0 3px;color:#6558df}
+.inbox-workspace-head h1{font:800 20px Manrope;letter-spacing:-.5px;margin:0;color:#252a3a}
+.inbox-workspace-head span{display:block;color:#9298a8;font-size:10px;margin-top:3px}
+.inbox-shell{display:grid;grid-template-columns:minmax(270px,340px) minmax(0,1fr);flex:1;min-height:0;height:auto;min-height:0;border:0;border-radius:0;box-shadow:none;overflow:hidden;background:#fff}
+.inbox-list{min-height:0;overflow-y:auto;overscroll-behavior:contain;background:#fff}
+.inbox-list-head{height:57px;padding:0 18px}
+.inbox-search{height:38px;margin:0 13px 9px;padding:0 10px;display:flex;align-items:center;gap:8px;border:1px solid #eceef3;border-radius:8px;color:#a0a5b1;background:#fafbfc}
+.inbox-search input{min-width:0;width:100%;border:0;outline:0;background:transparent;font-size:10px;color:#42485a}
+.thread-item{padding:13px 14px;gap:10px}
+.thread-item.selected{background:#f2f0ff;border-left:3px solid #6558df;padding-left:11px}
+.thread-avatar{width:41px;height:41px;background:#e9e7ff;color:#6256d8}
+.thread-top b{font-size:11px}
+.thread-preview p{font-size:10px}
+.chat-panel{min-height:0;overflow:hidden;background-color:#f7f8fb;background-image:radial-gradient(#e4e7ee .65px,transparent .65px);background-size:19px 19px}
+.chat-head{height:68px;flex:0 0 68px;padding:0 22px;box-shadow:0 1px 3px #252a3a05}
+.chat-contact{min-width:0;flex:1}
+.chat-contact b{font-size:12px}
+.chat-contact small{display:flex;align-items:center;gap:6px}
+.online-dot{width:6px;height:6px;border-radius:50%;background:#31b77a;display:inline-block}
+.chat-refresh{width:34px;height:34px;padding:0}
+.chat-messages{min-height:0;overscroll-behavior:contain;padding:24px clamp(16px,4vw,56px);gap:13px}
+.message-bubble{max-width:min(76%,560px);padding:11px 14px;font-size:12px;border-radius:5px 15px 15px 15px}
+.outgoing .message-bubble{border-radius:15px 5px 15px 15px}
+.message-bubble>span{white-space:pre-wrap}
+.message-bubble small{font-size:9px}
+.attachment-label{display:flex;align-items:center;gap:6px;margin-bottom:6px;font-size:10px;font-weight:700;color:#6558df}
+.chat-placeholder{margin:auto}
+.chat-placeholder b{font-size:15px}
+.chat-compose-tools{flex:0 0 auto;padding:7px 20px 0;background:#fff;border-top:1px solid #eff0f4}
+.chat-compose-tools .secondary{height:30px;font-size:10px}
+.product-carousel-picker{flex:0 1 auto;max-height:30vh;overflow:auto;margin:7px 14px;padding:12px}
+.product-carousel-picker .label{margin-bottom:6px}
+.product-carousel-picker .label textarea{height:46px}
+.chat-product-grid{margin:8px 0}
+.chat-compose{flex:0 0 auto;display:block;padding:10px 16px 8px;background:#fff;border-top:1px solid #eff0f4}
+.composer-row{display:flex;align-items:center;gap:9px}
+.attach-button{width:40px;height:40px;flex:0 0 40px;border:1px solid #e5e7ee;border-radius:50%;display:grid;place-items:center;color:#72788a;cursor:pointer;transition:.15s}
+.attach-button:hover{color:#6558df;background:#f4f2ff;border-color:#d8d3ff}
+.attach-button input{display:none}
+.composer-input{height:43px;flex:1;min-width:0;border:1px solid #e5e7ee;border-radius:24px;padding:0 17px;font-size:12px;outline-color:#aaa3ff;background:#fafbfc}
+.send-chat{height:43px;min-width:88px;border-radius:24px;font-size:11px}
+.send-chat:disabled{opacity:.5;cursor:not-allowed}
+.attachment-chip{display:flex;align-items:center;gap:8px;width:max-content;max-width:100%;margin:8px 0 0 49px;padding:6px 9px;border-radius:8px;background:#f2f0ff;color:#5f55c8;font-size:10px}
+.attachment-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:min(360px,55vw)}
+.attachment-chip button{border:0;background:transparent;color:inherit;padding:1px;display:grid;place-items:center}
+.composer-hint{display:block;margin:5px 0 0 49px;color:#a0a5b1;font-size:9px}
+@media(max-width:760px){
+ .content:has(.whatsapp-workspace){height:calc(100vh - 62px);height:calc(100dvh - 62px)}
+ .inbox-workspace-head{height:68px;flex-basis:68px;padding:0 13px}
+ .inbox-workspace-head h1{font-size:18px}
+ .inbox-workspace-head span{font-size:9px}
+ .inbox-workspace-head .secondary{height:33px;padding:0 9px}
+ .inbox-shell{grid-template-columns:minmax(112px,32%) minmax(0,1fr)}
+ .inbox-list-head{height:49px;padding:0 8px;font-size:10px}
+ .inbox-search{height:33px;margin:0 6px 7px;padding:0 6px;gap:4px}
+ .inbox-search input{font-size:9px}
+ .thread-item{display:flex;flex-direction:column;align-items:center;gap:5px;padding:10px 5px;text-align:center}
+ .thread-item.selected{padding-left:2px}
+ .thread-avatar{width:34px;height:34px;margin:0;font-size:12px}
+ .thread-preview{width:100%;text-align:center}
+ .thread-top{display:block}
+ .thread-top b{display:block;font-size:9px;white-space:normal;overflow-wrap:anywhere}
+ .thread-top small,.thread-bottom,.thread-preview p{display:none}
+ .chat-head{height:58px;flex-basis:58px;padding:0 9px;gap:7px}
+ .chat-head .thread-avatar{width:34px;height:34px}
+ .chat-contact b{font-size:10px;overflow-wrap:anywhere}
+ .chat-contact small{font-size:8px}
+ .chat-refresh{width:29px;height:29px;min-width:29px}
+ .chat-messages{padding:12px 8px;gap:9px}
+ .message-bubble{max-width:96%;padding:9px 10px;font-size:10px}
+ .message-bubble small{font-size:8px}
+ .chat-compose-tools{padding:6px 8px 0}
+ .chat-compose{padding:8px 7px 7px}
+ .composer-row{gap:5px}
+ .attach-button{width:34px;height:34px;flex-basis:34px}
+ .composer-input{height:38px;padding:0 10px;font-size:10px}
+ .send-chat{height:38px;min-width:62px;padding:0 8px;font-size:9px}
+ .send-chat svg{width:13px}
+ .attachment-chip{margin-left:39px;max-width:calc(100% - 39px)}
+ .composer-hint{margin-left:39px;font-size:8px}
+ .product-carousel-picker{max-height:28vh;margin:5px;padding:9px}
+}
