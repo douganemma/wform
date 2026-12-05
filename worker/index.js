@@ -232,7 +232,31 @@ export default {async fetch(req,env){
   const categoryText=[product.category,product.name].filter(Boolean).join(" ").toLowerCase();
   // Use exact Google Product Taxonomy IDs for Meta's category parameter.
   const metaCategory=/shoe|sneaker|footwear/.test(categoryText)?"187":/backpack/.test(categoryText)?"100":/watch/.test(categoryText)?"201":/headphone|audio|electronic/.test(categoryText)?"543626":/fashion|clothing|wear|dress/.test(categoryText)?"1604":/bag|luggage/.test(categoryText)?"5181":"536";
-  const payload={retailer_id:product.id,name:product.name,description:product.description||product.name,category:metaCategory,availability:product.availability==="out of stock"?"out of stock":"in stock",condition:"new",price:Math.round(Number(product.price)*100),currency:String(product.currency||"GHS").toUpperCase(),image_url:product.image_url,...(product.brand?{brand:product.brand}:{}),...(product.category?{product_type:String(product.category).slice(0,750)}:{})};
+  // Ghana-wide service area, represented as a polygon rather than a radius around Cape Coast.
+  // Coordinates are WGS84 latitude/longitude. Meta feed columns map to
+  // availability_polygon_coordinates[n].latitude / .longitude.
+  const ghanaCoverage=[
+   {latitude:11.02,longitude:-2.78},
+   {latitude:11.16,longitude:-0.15},
+   {latitude:10.78,longitude:0.22},
+   {latitude:10.25,longitude:0.38},
+   {latitude:9.55,longitude:0.55},
+   {latitude:8.55,longitude:0.72},
+   {latitude:7.35,longitude:0.78},
+   {latitude:6.45,longitude:0.82},
+   {latitude:6.05,longitude:1.19},
+   {latitude:5.55,longitude:0.75},
+   {latitude:5.02,longitude:0.15},
+   {latitude:4.74,longitude:-1.25},
+   {latitude:4.82,longitude:-2.05},
+   {latitude:5.02,longitude:-3.10},
+   {latitude:6.10,longitude:-3.12},
+   {latitude:7.55,longitude:-2.85},
+   {latitude:9.20,longitude:-2.82},
+   {latitude:10.45,longitude:-2.82},
+   {latitude:11.02,longitude:-2.78}
+  ];
+  const payload={retailer_id:product.id,name:product.name,description:product.description||product.name,category:metaCategory,availability:product.availability==="out of stock"?"out of stock":"in stock",condition:"new",price:Math.round(Number(product.price)*100),currency:String(product.currency||"GHS").toUpperCase(),image_url:product.image_url,availability_polygon_coordinates:ghanaCoverage,...(product.brand?{brand:product.brand}:{}),...(product.category?{product_type:String(product.category).slice(0,750)}:{})};
   const endpoint="https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.META_CATALOG_ID+"/products?allow_upsert=true";
   const response=await fetch(endpoint,{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN,"content-type":"application/json"},body:JSON.stringify(payload)});
   const data=await response.json().catch(()=>({}));
