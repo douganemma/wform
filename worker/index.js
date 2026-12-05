@@ -511,10 +511,20 @@ export default {async fetch(req,env){
  if(inboxMatch&&req.method==="POST"){
   await ensureInbox();const phone=decodeURIComponent(inboxMatch[1]),thread=await env.DB.prepare("SELECT phone FROM wa_inbox_threads WHERE phone=?").bind(phone).first();
   if(!thread)return j({error:"Conversation not found"},404);
-  const input=await req.json(),body=String(input.body||"").trim();if(!body)return j({error:"Message cannot be empty"},400);
+  const input=await req.json(),body=String(input.body||"").trim(),payload=input.payload&&typeof input.payload==="object"?input.payload:null;
+  let messageType="text",messageBody=body,whatsappPayload;
+  if(payload){
+   messageType=String(payload.type||"");
+   if(!["image","video","audio","document"].includes(messageType)||!payload[messageType]||!String(payload[messageType].id||""))return j({error:"Choose a valid uploaded WhatsApp attachment."},400);
+   whatsappPayload=payload;
+   if(!messageBody)messageBody=messageType==="document"?(payload.document.filename||"Document attached"):(messageType.charAt(0).toUpperCase()+messageType.slice(1)+" attached");
+  }else{
+   if(!body)return j({error:"Message cannot be empty"},400);
+   whatsappPayload={type:"text",text:{body}};
+  }
   try{
-   const result=await send(env,phone,{type:"text",text:{body}}),messageId=result?.messages?.[0]?.id||null;
-   await env.DB.prepare("INSERT INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out','text',?,?)").bind(uid(),phone,messageId,body).run();
+   const result=await send(env,phone,whatsappPayload),messageId=result?.messages?.[0]?.id||null;
+   await env.DB.prepare("INSERT INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out',?,?,?)").bind(uid(),phone,messageType,messageId,messageBody).run();
    await env.DB.prepare("UPDATE wa_inbox_threads SET updated_at=datetime('now') WHERE phone=?").bind(phone).run();
    return j({ok:true,message_id:messageId});
   }catch(error){console.error("WFORM_WHATSAPP_REPLY_ERROR",String(error?.message||error));return j({error:String(error?.message||error)},502)}
