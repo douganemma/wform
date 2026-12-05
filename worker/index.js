@@ -186,7 +186,16 @@ async function wa(req,env){
  return new Response("EVENT_RECEIVED");
 }
 export default {async fetch(req,env){
- const u=new URL(req.url),p=u.pathname;if(p==="/feeds/meta-products.csv"&&req.method==="GET"){
+ const u=new URL(req.url),p=u.pathname;
+ if(p.startsWith("/product-images/")&&req.method==="GET"){
+  const key=decodeURIComponent(p.slice("/product-images/".length));
+  if(!key||key.includes("..")||key.includes("/"))return new Response("Not found",{status:404});
+  const object=await env.PRODUCT_IMAGES.get(key);
+  if(!object)return new Response("Image not found",{status:404});
+  const headers=new Headers();object.writeHttpMetadata(headers);headers.set("etag",object.httpEtag);
+  headers.set("cache-control","public, max-age=31536000, immutable");headers.set("x-content-type-options","nosniff");
+  return new Response(object.body,{headers});
+ }if(p==="/feeds/meta-products.csv"&&req.method==="GET"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   const products=(await env.DB.prepare("SELECT id,name,description,price,currency,image_url,category,brand,availability,slug FROM products WHERE status='published' ORDER BY name COLLATE NOCASE").all()).results||[];
   let displayPhone=String(env.WA_DISPLAY_PHONE_NUMBER||"").replace(/[^0-9]/g,"");
@@ -230,6 +239,15 @@ export default {async fetch(req,env){
  if(p==="/api/auth/password"&&req.method==="POST"){const user=await currentAdmin(req,env);if(!user)return j({error:"Please sign in again."},401);const b=await req.json(),oldPassword=String(b.current_password||""),newPassword=String(b.new_password||""),row=await env.DB.prepare("SELECT * FROM admin_users WHERE id=?").bind(user.id).first();if(!row||!secureEqual(await passwordHash(oldPassword,fromB64u(row.password_salt)),row.password_hash))return j({error:"Current password is incorrect."},401);if(newPassword.length<12||newPassword.length>1024)return j({error:"New password must be at least 12 characters."},400);const salt=crypto.getRandomValues(new Uint8Array(16));await env.DB.prepare("UPDATE admin_users SET password_hash=?,password_salt=?,must_change_password=0 WHERE id=?").bind(await passwordHash(newPassword,salt),b64u(salt),user.id).run();await env.DB.prepare("DELETE FROM admin_sessions WHERE user_id=?").bind(user.id).run();return new Response(JSON.stringify({ok:true,message:"Password changed. Please sign in again."}),{headers:{"content-type":"application/json","cache-control":"no-store","set-cookie":"wform_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0"}});}
  if(p.startsWith("/api/admin")){const admin=await currentAdmin(req,env);if(!admin)return j({error:"Admin login required."},401);if(admin.must_change_password)return j({error:"Change your temporary password before continuing."},403);}
  try{
+ if(p==="/api/admin/product-images"&&req.method==="POST"){
+  const form=await req.formData(),file=form.get("file");
+  if(!(file instanceof File))return j({error:"Choose an image file to upload."},400);
+  if(!["image/jpeg","image/png","image/webp"].includes(file.type))return j({error:"Upload a JPG, PNG or WebP image."},400);
+  if(file.size>8*1024*1024)return j({error:"Image must be 8 MB or smaller."},400);
+  const ext=file.type==="image/png"?"png":file.type==="image/webp"?"webp":"jpg",key=uid()+"."+ext;
+  await env.PRODUCT_IMAGES.put(key,file.stream(),{httpMetadata:{contentType:file.type,cacheControl:"public, max-age=31536000, immutable"}});
+  return j({ok:true,url:new URL(req.url).origin+"/product-images/"+key},201);
+ }
  if(p==="/api/admin/products"&&req.method==="GET"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   return j((await env.DB.prepare("SELECT * FROM products ORDER BY created_at DESC").all()).results||[]);
