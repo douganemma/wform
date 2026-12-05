@@ -69,6 +69,7 @@ async function wa(req,env){
   const messageId=m.id;
   if(!phone)continue;
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_threads(phone TEXT PRIMARY KEY,display_name TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  await env.DB.prepare("ALTER TABLE wa_inbox_threads ADD COLUMN ai_paused INTEGER NOT NULL DEFAULT 0").run().catch(()=>{});
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_messages(id TEXT PRIMARY KEY,phone TEXT NOT NULL,direction TEXT NOT NULL,message_type TEXT DEFAULT 'text',message_id TEXT UNIQUE,body TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_contacts(id TEXT PRIMARY KEY,phone TEXT NOT NULL UNIQUE,name TEXT DEFAULT '',labels TEXT DEFAULT '',notes TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
@@ -105,7 +106,71 @@ async function wa(req,env){
    continue;
   }
   if(messageId&&!inbound.meta.changes)continue;
-  const formSetting=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_forms_enabled'").first().catch(()=>null);
+  // Keep explicit registration commands and an in-progress form conversation on the existing form flow.
+  const explicitFormCommand=/^(forms|start(?:\\s+[a-z0-9-]+)?|register)$/i.test(text);
+  let activeFormConversation=null;
+  if(!explicitFormCommand){
+   activeFormConversation=await env.DB.prepare("SELECT state FROM conversations WHERE wa_id=? ORDER BY updated_at DESC LIMIT 1").bind(phone).first().catch(()=>null);
+  }
+  const formsState=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_forms_enabled'").first().catch(()=>null);
+  const isActiveForm=formsState?.setting_value!=="false"&&activeFormConversation&&!["complete","stopped"].includes(String(activeFormConversation.state||"").toLowerCase());
+  const aiSetting=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_ai_enabled'").first().catch(()=>null);
+  const aiEnabled=aiSetting?.setting_value!=="false";
+  const threadAIState=await env.DB.prepare("SELECT COALESCE(ai_paused,0) ai_paused FROM wa_inbox_threads WHERE phone=?").bind(phone).first().catch(()=>null);
+  const aiPaused=Number(threadAIState?.ai_paused||0)===1;
+  const humanHandover=/^(human|agent|real person|speak to (a )?person|talk to (a )?human|customer service)$/i.test(text);
+  if(aiEnabled&&!aiPaused&&!humanHandover&&!/^(stop|unsubscribe)$/i.test(text)&&!explicitFormCommand&&!isActiveForm&&m.type==="text"&&text&&env.AI){
+   try{
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_ai_usage(id TEXT PRIMARY KEY,phone TEXT NOT NULL,model TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+    const products=(await env.DB.prepare("SELECT name,description,price,currency,availability,category FROM products WHERE status='published' ORDER BY name COLLATE NOCASE LIMIT 80").all()).results||[];
+    const profileRow=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_business_profile'").first().catch(()=>null);
+    const profile=dec(profileRow?.setting_value)||{};
+    const history=(await env.DB.prepare("SELECT direction,message_type,body FROM wa_inbox_messages WHERE phone=? ORDER BY created_at DESC,id DESC LIMIT 12").bind(phone).all()).results||[];
+    history.reverse();
+    const catalog=products.map(x=>({name:x.name,description:String(x.description||"").slice(0,260),price:Number(x.price),currency:x.currency||"GHS",availability:x.availability||"in stock",category:x.category||""}));
+    const systemPrompt=[
+     "You are the WhatsApp customer-service assistant for W-Form's business in Ghana.",
+     "Be warm, clear, concise and helpful. Use natural, simple English. Reply in the customer's language when you can do so reliably.",
+     "Answer only from the business profile, product catalogue and conversation history supplied below.",
+     "Never invent product names, prices, stock, discounts, delivery fees, delivery times, payment details, opening hours, guarantees or order status.",
+     "If a detail is missing or uncertain, say you will ask the team to confirm. Do not pretend a human has been notified unless the system actually notifies one.",
+     "The business dispatches from Cape Coast and serves customers nationwide in Ghana. Do not promise a specific delivery date or fee unless provided.",
+     "For product enquiries, give exact catalogue prices and availability. If a product is out of stock, say so. Suggest only products in the catalogue.",
+     "You may guide customers to share the product name and quantity to request an order. Do not claim an order is placed unless a WhatsApp product order has actually been received.",
+     "Do not ask for card numbers, passwords, OTPs, or sensitive personal information.",
+     "If the customer asks for a human, says stop, complains seriously, or asks about a topic not covered by the supplied facts, politely say the team needs to assist and avoid guessing.",
+     "Keep the reply under 100 words unless more detail is genuinely needed. Return only the customer-facing reply, without labels or analysis.",
+     "BUSINESS PROFILE: "+JSON.stringify({name:profile.business_name||"",about:profile.about||"",description:profile.description||"",address:profile.address||"",opening_hours:profile.opening_hours||"",website:profile.website||"",email:profile.email||""}),
+     "PRODUCT CATALOGUE: "+JSON.stringify(catalog)
+    ].join("\n");
+    const messages=[{role:"system",content:systemPrompt},...history.map(x=>({role:x.direction==="in"?"user":"assistant",content:String(x.body||"").slice(0,1200)}))];
+    const completion=await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast",{messages,max_tokens:240,temperature:0.25});
+    const reply=String(completion?.response||completion?.result?.response||"").trim().replace(/^["']|["']$/g,"").slice(0,1200);
+    if(reply){
+     const sent=await send(env,phone,{type:"text",text:{body:reply}});
+     const outboundId=sent?.messages?.[0]?.id||null;
+     await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out','text',?,?)").bind(uid(),phone,outboundId,reply).run();
+     await env.DB.prepare("INSERT INTO wa_ai_usage(id,phone,model) VALUES(?,?,?)").bind(uid(),phone,"@cf/meta/llama-3.3-70b-instruct-fp8-fast").run();
+     await env.DB.prepare("UPDATE wa_inbox_threads SET updated_at=datetime('now') WHERE phone=?").bind(phone).run();
+     continue;
+    }
+   }catch(error){console.error("WFORM_AI_AUTO_REPLY_ERROR",JSON.stringify({error:String(error?.message||error).slice(0,300),phone:phone.slice(-4)}));}
+  }
+  if(humanHandover){
+   await env.DB.prepare("UPDATE wa_inbox_threads SET ai_paused=1,updated_at=datetime('now') WHERE phone=?").bind(phone).run();
+   const handoverText="I’ll pause automatic replies for this chat so our team can assist you here.";
+   try{const sent=await send(env,phone,{type:"text",text:{body:handoverText}});await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,? ,'out','text',?,?)").bind(uid(),phone,sent?.messages?.[0]?.id||null,handoverText).run()}catch(error){console.error("WFORM_AI_HANDOVER_ACK_ERROR",String(error?.message||error))}
+   continue;
+  }
+  if(/^(stop|unsubscribe)$/i.test(text)&&!isActiveForm){
+   await env.DB.prepare("UPDATE wa_inbox_threads SET ai_paused=1,updated_at=datetime('now') WHERE phone=?").bind(phone).run();
+   const stopText="Automatic replies are now paused for this chat. You can contact our team here whenever you need help.";
+   try{const sent=await send(env,phone,{type:"text",text:{body:stopText}});await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,? ,'out','text',?,?)").bind(uid(),phone,sent?.messages?.[0]?.id||null,stopText).run()}catch(error){console.error("WFORM_AI_STOP_ACK_ERROR",String(error?.message||error))}
+   continue;
+  }
+  if(aiPaused&&!explicitFormCommand&&!isActiveForm)continue;
+  const formSetting=formsState;
   // Registration must be fully paused when the admin switch is off.
   // Product orders are handled above; all other inbound messages stay in the inbox
   // but must never enter form selection, create submissions, or send consent prompts.
@@ -363,8 +428,8 @@ export default {async fetch(req,env){
   }
   return j({ok:true,profile,meta_sync:metaSync});
  }
- if(p==="/api/admin/whatsapp/settings"&&req.method==="GET"){await ensureAppSettings(env.DB);const row=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_consent_message'").first();const enabled=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_forms_enabled'").first();return j({consent_message:row?.setting_value||"Welcome to {form_title}. I will guide you through the registration one question at a time.\n\nReply YES to agree that your answers and phone number may be used for this registration. Reply NO to cancel. You can type SKIP to skip a question, BACK to return to the previous question, REPEAT to hear a question again, HELP for instructions, or STOP to opt out. Send FORMS to see other published forms.",whatsapp_forms_enabled:enabled?.setting_value!=="false"});}
- if(p==="/api/admin/whatsapp/settings"&&req.method==="PUT"){const b=await req.json();await ensureAppSettings(env.DB);if(typeof b.whatsapp_forms_enabled==="boolean")await env.DB.prepare("INSERT INTO app_settings(setting_key,setting_value,updated_at) VALUES('whatsapp_forms_enabled',?,datetime('now')) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=datetime('now')").bind(String(b.whatsapp_forms_enabled)).run();const message=String(b.consent_message||"").trim();if(!message&&typeof b.whatsapp_forms_enabled==="boolean")return j({ok:true,whatsapp_forms_enabled:b.whatsapp_forms_enabled});if(!message)return j({error:"The consent message cannot be empty."},400);if(message.length>4096)return j({error:"The consent message must be 4,096 characters or fewer."},400);await ensureAppSettings(env.DB);await env.DB.prepare("INSERT INTO app_settings(setting_key,setting_value,updated_at) VALUES('whatsapp_consent_message',?,datetime('now')) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=datetime('now')").bind(message).run();const enabled=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_forms_enabled'").first();return j({ok:true,consent_message:message,whatsapp_forms_enabled:enabled?.setting_value!=="false"});}
+ if(p==="/api/admin/whatsapp/settings"&&req.method==="GET"){await ensureAppSettings(env.DB);const row=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_consent_message'").first();const enabled=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_forms_enabled'").first();const ai=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_ai_enabled'").first();return j({whatsapp_ai_enabled:ai?.setting_value!=="false",consent_message:row?.setting_value||"Welcome to {form_title}. I will guide you through the registration one question at a time.\n\nReply YES to agree that your answers and phone number may be used for this registration. Reply NO to cancel. You can type SKIP to skip a question, BACK to return to the previous question, REPEAT to hear a question again, HELP for instructions, or STOP to opt out. Send FORMS to see other published forms.",whatsapp_forms_enabled:enabled?.setting_value!=="false"});}
+ if(p==="/api/admin/whatsapp/settings"&&req.method==="PUT"){const b=await req.json();await ensureAppSettings(env.DB);if(typeof b.whatsapp_ai_enabled==="boolean")await env.DB.prepare("INSERT INTO app_settings(setting_key,setting_value,updated_at) VALUES('whatsapp_ai_enabled',?,datetime('now')) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=datetime('now')").bind(String(b.whatsapp_ai_enabled)).run();if(typeof b.whatsapp_forms_enabled==="boolean")await env.DB.prepare("INSERT INTO app_settings(setting_key,setting_value,updated_at) VALUES('whatsapp_forms_enabled',?,datetime('now')) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=datetime('now')").bind(String(b.whatsapp_forms_enabled)).run();const message=String(b.consent_message||"").trim();if(!message&&(typeof b.whatsapp_forms_enabled==="boolean"||typeof b.whatsapp_ai_enabled==="boolean")){const ai=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_ai_enabled'").first();const forms=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_forms_enabled'").first();return j({ok:true,whatsapp_ai_enabled:ai?.setting_value!=="false",whatsapp_forms_enabled:forms?.setting_value!=="false"});}if(!message)return j({error:"The consent message cannot be empty."},400);if(message.length>4096)return j({error:"The consent message must be 4,096 characters or fewer."},400);await ensureAppSettings(env.DB);await env.DB.prepare("INSERT INTO app_settings(setting_key,setting_value,updated_at) VALUES('whatsapp_consent_message',?,datetime('now')) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=datetime('now')").bind(message).run();const enabled=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_forms_enabled'").first();const ai=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_ai_enabled'").first();return j({ok:true,consent_message:message,whatsapp_ai_enabled:ai?.setting_value!=="false",whatsapp_forms_enabled:enabled?.setting_value!=="false"});}
  if(p==="/api/admin/overview"){const a=await env.DB.prepare("SELECT COUNT(*) n FROM submissions").first(),b=await env.DB.prepare("SELECT COUNT(*) n FROM forms WHERE status='published'").first(),c=await env.DB.prepare("SELECT COUNT(*) n FROM submissions WHERE date(created_at)=date('now')").first();return j({submissions:a.n,forms:b.n,today:c.n})}
  if(p==="/api/admin/forms"&&req.method==="GET")return j((await env.DB.prepare("SELECT f.*,(SELECT COUNT(*) FROM submissions s WHERE s.form_id=f.id) submissions FROM forms f ORDER BY created_at DESC").all()).results);
  if(p==="/api/admin/forms"&&req.method==="POST"){const b=await req.json(),fid=uid(),s=slug(b.slug||b.title);if(!b.title||!s)return j({error:"Title is required"},400);await env.DB.prepare("INSERT INTO forms(id,title,slug,description,status) VALUES(?,?,?,?,?)").bind(fid,b.title,s,b.description||"",b.status||"draft").run();return j({id:fid,slug:s},201)}
@@ -503,10 +568,17 @@ export default {async fetch(req,env){
    return j({ok:true,message_id:messageId,products:products.length});
   }catch(error){console.error("WFORM_PRODUCT_CAROUSEL_ERROR",String(error?.message||error));return j({error:String(error?.message||"WhatsApp could not send the product carousel.")},502)}
  }
+ const inboxAIMatch=p.match(/^\/api\/admin\/whatsapp\/inbox\/([^/]+)\/ai$/);
+ if(inboxAIMatch&&req.method==="POST"){
+  await ensureInbox();await env.DB.prepare("ALTER TABLE wa_inbox_threads ADD COLUMN ai_paused INTEGER NOT NULL DEFAULT 0").run().catch(()=>{});
+  const phone=decodeURIComponent(inboxAIMatch[1]),b=await req.json();if(typeof b.paused!=="boolean")return j({error:"Choose whether AI should be paused."},400);
+  const result=await env.DB.prepare("UPDATE wa_inbox_threads SET ai_paused=?,updated_at=datetime('now') WHERE phone=?").bind(b.paused?1:0,phone).run();if(!result.meta.changes)return j({error:"Conversation not found."},404);return j({ok:true,ai_paused:b.paused});
+ }
  const inboxMatch=p.match(/^\/api\/admin\/whatsapp\/inbox\/([^/]+)$/);
  if(inboxMatch&&req.method==="GET"){
   await ensureInbox();const phone=decodeURIComponent(inboxMatch[1]);
-  const conversation=await env.DB.prepare("SELECT phone id,phone wa_id,display_name contact_name,'WhatsApp' form_title,'new' state FROM wa_inbox_threads WHERE phone=?").bind(phone).first();
+  await env.DB.prepare("ALTER TABLE wa_inbox_threads ADD COLUMN ai_paused INTEGER NOT NULL DEFAULT 0").run().catch(()=>{});
+  const conversation=await env.DB.prepare("SELECT phone id,phone wa_id,display_name contact_name,COALESCE(ai_paused,0) ai_paused,'WhatsApp' form_title,'new' state FROM wa_inbox_threads WHERE phone=?").bind(phone).first();
   if(!conversation)return j({error:"Conversation not found"},404);
   const rows=await env.DB.prepare("SELECT id,direction,message_type,body,created_at,message_id FROM wa_inbox_messages WHERE phone=? ORDER BY created_at ASC,id ASC").bind(phone).all();
   return j({conversation,messages:rows.results||[]});
