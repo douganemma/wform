@@ -474,6 +474,32 @@ export default {async fetch(req,env){
   await env.DB.prepare("INSERT INTO wa_inbox_threads(phone,display_name) VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE wa_inbox_threads.display_name END,updated_at=datetime('now')").bind(phone,name).run();
   return j({ok:true,id:phone,wa_id:phone,contact_name:name,form_title:"WhatsApp",state:"new"});
  }
+ const carouselMatch=p.match(/^\/api\/admin\/whatsapp\/inbox\/([^/]+)\/carousel$/);
+ if(carouselMatch&&req.method==="POST"){
+  await ensureInbox();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  const phone=decodeURIComponent(carouselMatch[1]);
+  const thread=await env.DB.prepare("SELECT phone FROM wa_inbox_threads WHERE phone=?").bind(phone).first();
+  if(!thread)return j({error:"Conversation not found."},404);
+  const b=await req.json(),ids=[...new Set((Array.isArray(b.product_ids)?b.product_ids:[]).map(x=>String(x)))];
+  if(ids.length<2||ids.length>10)return j({error:"Choose between 2 and 10 products for a carousel."},400);
+  const placeholders=ids.map(()=>"?").join(",");
+  const productRows=(await env.DB.prepare("SELECT id,name,availability,status FROM products WHERE id IN ("+placeholders+")").bind(...ids).all()).results||[];
+  const products=ids.map(id=>productRows.find(x=>x.id===id)).filter(Boolean);
+  if(products.length!==ids.length||products.some(x=>x.status!=="published"||x.availability==="out of stock"))return j({error:"One or more selected products are unavailable. Refresh the product list and try again."},400);
+  const catalogId=String(env.META_CATALOG_ID||"607437655172327");
+  const body=String(b.body||"Here are some of our products.").trim().slice(0,1024);
+  if(!body)return j({error:"Add a short message above the product carousel."},400);
+  const payload={type:"interactive",interactive:{type:"carousel",body:{text:body},action:{cards:products.map((product,index)=>({card_index:index,type:"product",action:{catalog_id:catalogId,product_retailer_id:product.id}}))}}};
+  try{
+   const result=await send(env,phone,payload),messageId=result?.messages?.[0]?.id||null;
+   const logBody="Product carousel: "+products.map(x=>x.name).join(", ")+" — "+body;
+   await env.DB.prepare("INSERT INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out','interactive',?,?)").bind(uid(),phone,messageId,logBody).run();
+   await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,?,'interactive',?,?)").bind(uid(),phone,logBody,messageId).run();
+   await env.DB.prepare("UPDATE wa_inbox_threads SET updated_at=datetime('now') WHERE phone=?").bind(phone).run();
+   return j({ok:true,message_id:messageId,products:products.length});
+  }catch(error){console.error("WFORM_PRODUCT_CAROUSEL_ERROR",String(error?.message||error));return j({error:String(error?.message||"WhatsApp could not send the product carousel.")},502)}
+ }
  const inboxMatch=p.match(/^\/api\/admin\/whatsapp\/inbox\/([^/]+)$/);
  if(inboxMatch&&req.method==="GET"){
   await ensureInbox();const phone=decodeURIComponent(inboxMatch[1]);
