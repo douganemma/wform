@@ -58,6 +58,25 @@ async function wa(req,env){
   const text=String(m.text?.body||m.button?.text||interactive?.id||interactive?.title||m.image?.caption||m.video?.caption||m.document?.caption||m.type?.toUpperCase()||"").trim();
   const messageId=m.id;
   if(!phone||!text)continue;
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS whatsapp_orders(id TEXT PRIMARY KEY,product_id TEXT NOT NULL,product_name TEXT NOT NULL,customer_phone TEXT NOT NULL,customer_name TEXT DEFAULT '',quantity INTEGER NOT NULL DEFAULT 1,unit_price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',status TEXT NOT NULL DEFAULT 'new',whatsapp_message_id TEXT UNIQUE,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  const orderMatch=text.match(/WFORM_ORDER:([a-f0-9-]{20,50})/i);
+  if(orderMatch){
+   const product=await env.DB.prepare("SELECT id,name,price,currency,availability FROM products WHERE id=? AND status='published'").bind(orderMatch[1]).first();
+   if(product&&product.availability!=="out of stock"){
+    const existing=messageId?await env.DB.prepare("SELECT id FROM whatsapp_orders WHERE whatsapp_message_id=?").bind(messageId).first():null;
+    if(!existing)await env.DB.prepare("INSERT INTO whatsapp_orders(id,product_id,product_name,customer_phone,quantity,unit_price,currency,status,whatsapp_message_id) VALUES(?,?,?,?,1,?,?,'new',?)").bind(uid(),product.id,product.name,phone,Number(product.price),String(product.currency||"GHS").toUpperCase(),messageId||null).run();
+    await send(env,phone,{type:"text",text:{body:"Thank you. Your order request for "+product.name+" has been received. Our team will contact you here on WhatsApp to confirm availability, delivery and payment."}});
+   }else await send(env,phone,{type:"text",text:{body:"Sorry, this product is currently unavailable. Please contact our team for assistance."}});
+   continue;
+  }
+  const formSetting=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_forms_enabled'").first().catch(()=>null);
+  if(formSetting?.setting_value==="false"){
+   const active=await env.DB.prepare("SELECT id FROM conversations WHERE wa_id=? AND state IN ('awaiting_consent','active') ORDER BY updated_at DESC LIMIT 1").bind(phone).first();
+   if(/^forms$/i.test(text)||/^start(?:\s|$)/i.test(text)||/^hello$|^hi$|^register$/i.test(text)||active){
+    await send(env,phone,{type:"text",text:{body:"WhatsApp form registrations are temporarily paused. You can still contact our team here for product orders and enquiries."}});
+    continue;
+   }
+  }
   if(messageId&&await env.DB.prepare("SELECT id FROM wa_messages WHERE message_id=?").bind(messageId).first())continue;
   if(/^forms$/i.test(text)){
    const available=(await env.DB.prepare("SELECT title,slug FROM forms WHERE status='published' ORDER BY created_at").all()).results||[];
