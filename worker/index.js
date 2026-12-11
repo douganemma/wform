@@ -151,7 +151,7 @@ async function wa(req,env){
      "Answer only from the business profile, live WhatsApp catalogue (when available), W-Form product catalogue fallback and conversation history supplied below.",
      "Official WhatsApp product share link for Ladies Office Wear: https://wa.me/p/30332163449720268/233530471054. When the customer asks to view or open Ladies Office Wear, share this exact link.",
      "Official WhatsApp catalogue browse link: https://wa.me/c/233530471054. When the customer asks to browse the full catalogue or see all products, share this exact link.",
-     "If a customer asks to see products and native product cards cannot be sent because no valid Meta retailer IDs are available, share the relevant official product link when known or the full catalogue link. Never send internal W-Form UUIDs as product IDs.";
+     "If a customer asks to see products and native product cards cannot be sent because no valid Meta retailer IDs are available, share the relevant official product link when known or the full catalogue link. Never send internal W-Form UUIDs as product IDs.",
      "Never invent product names, prices, stock, discounts, delivery fees, delivery times, payment details, opening hours, guarantees or order status.",
      "If a detail is missing or uncertain, say the team needs to confirm. Do not pretend a human has been notified unless the system actually notifies one.",
      "Business facts: Products are sold by Lawrencia in Patoako. She delivers all over AAK District. Do not claim nationwide Ghana delivery or a different dispatch location.",
@@ -653,6 +653,23 @@ export default {async fetch(req,env){
  if(p.startsWith("/api/admin/whatsapp/")){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_contacts(id TEXT PRIMARY KEY,phone TEXT NOT NULL UNIQUE,name TEXT DEFAULT '',labels TEXT DEFAULT '',notes TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_quick_replies(id TEXT PRIMARY KEY,title TEXT NOT NULL,body TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+ }
+ if(p==="/api/admin/whatsapp/quick-replies"&&req.method==="GET"){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_quick_replies(id TEXT PRIMARY KEY,title TEXT NOT NULL,body TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  return j((await env.DB.prepare("SELECT * FROM wa_quick_replies ORDER BY title COLLATE NOCASE").all()).results||[]);
+ }
+ if(p==="/api/admin/whatsapp/quick-replies"&&req.method==="POST"){
+  const b=await req.json(),title=String(b.title||"").trim().slice(0,80),body=String(b.body||"").trim().slice(0,4096);
+  if(!title||!body)return j({error:"A title and message are required."},400);
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_quick_replies(id TEXT PRIMARY KEY,title TEXT NOT NULL,body TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  const id=uid();await env.DB.prepare("INSERT INTO wa_quick_replies(id,title,body) VALUES(?,?,?)").bind(id,title,body).run();
+  return j({ok:true,id,title,body},201);
+ }
+ const quickReplyMatch=p.match(/^\\/api\\/admin\\/whatsapp\\/quick-replies\\/([^/]+)$/);
+ if(quickReplyMatch&&req.method==="DELETE"){
+  await env.DB.prepare("DELETE FROM wa_quick_replies WHERE id=?").bind(decodeURIComponent(quickReplyMatch[1])).run();
+  return j({ok:true});
  }
  if(p==="/api/admin/whatsapp/contacts"&&req.method==="GET")return j((await env.DB.prepare("SELECT * FROM wa_contacts ORDER BY name,phone").all()).results||[]);
  if(p==="/api/admin/whatsapp/contacts"&&req.method==="POST"){
