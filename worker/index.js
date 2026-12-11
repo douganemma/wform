@@ -671,8 +671,6 @@ export default {async fetch(req,env){
   await env.DB.prepare("DELETE FROM wa_quick_replies WHERE id=?").bind(decodeURIComponent(p.slice(quickReplyPrefix.length))).run();
   return j({ok:true});
  }
-  return j({ok:true});
- }
  if(p==="/api/admin/whatsapp/contacts"&&req.method==="GET")return j((await env.DB.prepare("SELECT * FROM wa_contacts ORDER BY name,phone").all()).results||[]);
  if(p==="/api/admin/whatsapp/contacts"&&req.method==="POST"){
   const b=await req.json(),phone=String(b.phone||"").replace(/[^0-9]/g,""),name=String(b.name||"").trim();
