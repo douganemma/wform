@@ -730,7 +730,7 @@ export default {async fetch(req,env){
   if(!/^[a-z0-9_]{1,512}$/.test(name))return j({error:"Draft name must use lowercase letters, numbers and underscores."},400);
   if(!["UTILITY","MARKETING"].includes(category))return j({error:"Choose UTILITY or MARKETING."},400);
   if(!language||language.length>20||!components.length)return j({error:"Language and template components are required."},400);
-  const id=String(b.id||uid()),json=enc(components);
+  const id=String(b.id||uid()),json=JSON.stringify(components);
   await env.DB.prepare("INSERT INTO wa_template_drafts(id,name,category,language,components_json) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,category=excluded.category,language=excluded.language,components_json=excluded.components_json,updated_at=datetime('now')").bind(id,name,category,language,json).run();
   return j({ok:true,id,name,category,language,components},201);
  }
