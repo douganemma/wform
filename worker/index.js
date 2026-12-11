@@ -164,9 +164,21 @@ async function wa(req,env){
     const completion=await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast",{messages,max_tokens:360,temperature:0.2});
     const rawAI=String(completion?.response||completion?.result?.response||"").trim();
     let structured=null;
-    try{structured=JSON.parse(rawAI.replace(/^```(?:json)?\s*|\s*```$/g,"").trim())}catch{const match=rawAI.match(/\{[\s\S]*\}/);if(match){try{structured=JSON.parse(match[0])}catch{}}}
-    const reply=String(structured?.reply||structured?.message||rawAI).trim().replace(/^["']|["']$/g,"").slice(0,1200);
-    const requestedIds=Array.isArray(structured?.product_ids)?[...new Set(structured.product_ids.map(x=>String(x)))].slice(0,10):[];
+    const cleanAI=rawAI.replace(/^```(?:json)?\s*|\s*```$/g,"").trim();
+    try{structured=JSON.parse(cleanAI)}catch{
+     const match=cleanAI.match(/\{[\s\S]*\}/);
+     if(match){try{structured=JSON.parse(match[0])}catch{}}
+    }
+    // Some model responses append product_ids as plain text instead of valid JSON.
+    // Recover those IDs so the customer gets native WhatsApp product cards, not raw metadata.
+    let requestedIds=Array.isArray(structured?.product_ids)?structured.product_ids.map(x=>String(x)):[];
+    if(!requestedIds.length){
+     const idsMatch=cleanAI.match(/product_ids\s*:\s*(\[[\s\S]*?\])/i);
+     if(idsMatch){try{const parsedIds=JSON.parse(idsMatch[1]);if(Array.isArray(parsedIds))requestedIds=parsedIds.map(x=>String(x))}catch{}}
+    }
+    requestedIds=[...new Set(requestedIds)].slice(0,10);
+    let reply=String(structured?.reply||structured?.message||cleanAI).trim().replace(/^["']|["']$/g,"");
+    reply=reply.replace(/[,;\s]*product_ids\s*:\s*\[[\s\S]*?\]\s*$/i,"").replace(/^\s*\{\s*["']?reply["']?\s*:\s*["']?/i,"").replace(/["']?\s*,?\s*["']?product_ids["']?\s*:[\s\S]*\}?\s*$/i,"").trim().slice(0,1200);
     const chosenProducts=requestedIds.map(id=>products.find(x=>x.id===id)).filter(x=>x&&x.availability!=="out of stock");
     if(reply){
      let outboundPayload={type:"text",text:{body:reply}},messageType="text",loggedBody=reply;
