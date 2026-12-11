@@ -123,3 +123,14 @@
  .composer-hint{margin-left:39px;font-size:8px}
  .product-carousel-picker{max-height:28vh;margin:5px;padding:9px}
 }
+
+
+/* WhatsApp order product photo preview */
+.order-product-preview{display:flex;align-items:center;gap:9px;border:0;background:transparent;padding:0;color:inherit;text-align:left;cursor:pointer;font:inherit;max-width:260px}
+.order-product-preview:hover b{color:#6558df;text-decoration:underline}
+.order-product-preview img{width:48px;height:48px;flex:0 0 48px;object-fit:cover;border-radius:8px;border:1px solid #e8eaf0}
+.order-product-preview b{overflow-wrap:anywhere}
+.order-image-lightbox{position:fixed;inset:0;z-index:1000;background:#10131dcc;display:grid;place-items:center;padding:20px}
+.order-image-lightbox-card{width:min(680px,100%);max-height:90vh;overflow:auto;background:#fff;border-radius:16px;padding:18px;box-shadow:0 20px 70px #0004}
+.order-image-lightbox-card h3{margin:14px 0;font-size:17px}
+.order-image-lightbox-card>img{display:block;width:100%;max-height:70vh;object-fit:contain;border-radius:10px;background:#f5f6f8}
