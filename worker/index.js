@@ -666,9 +666,11 @@ export default {async fetch(req,env){
   const id=uid();await env.DB.prepare("INSERT INTO wa_quick_replies(id,title,body) VALUES(?,?,?)").bind(id,title,body).run();
   return j({ok:true,id,title,body},201);
  }
- const quickReplyMatch=p.match(/^\\/api\\/admin\\/whatsapp\\/quick-replies\\/([^/]+)$/);
- if(quickReplyMatch&&req.method==="DELETE"){
-  await env.DB.prepare("DELETE FROM wa_quick_replies WHERE id=?").bind(decodeURIComponent(quickReplyMatch[1])).run();
+ const quickReplyPrefix="/api/admin/whatsapp/quick-replies/";
+ if(p.startsWith(quickReplyPrefix)&&req.method==="DELETE"){
+  await env.DB.prepare("DELETE FROM wa_quick_replies WHERE id=?").bind(decodeURIComponent(p.slice(quickReplyPrefix.length))).run();
+  return j({ok:true});
+ }
   return j({ok:true});
  }
  if(p==="/api/admin/whatsapp/contacts"&&req.method==="GET")return j((await env.DB.prepare("SELECT * FROM wa_contacts ORDER BY name,phone").all()).results||[]);
