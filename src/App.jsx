@@ -50,13 +50,13 @@ export default function App(){
  const buildTemplateComponents=()=>{
   const components=[],body=templateBodyText.trim(),sampleValues=templateSamples.split(",").map(x=>x.trim()).filter(Boolean);
   if(!body)throw Error("Write the message body first.");
-  const bodyVars=[...body.matchAll(/\\{\\{(\\d+)\\}\\}/g)].map(x=>Number(x[1]));
+  const bodyVars=[...body.matchAll(/\{\{(\d+)\}\}/g)].map(x=>Number(x[1]));
   const bodyCount=bodyVars.length?Math.max(...bodyVars):0;
   if(bodyCount&&([...Array(bodyCount)].some((_,i)=>!bodyVars.includes(i+1))))throw Error("Use numbered placeholders in order: {{1}}, {{2}}, {{3}}.");
   if(bodyCount&&sampleValues.length<bodyCount)throw Error("Add one sample value for every body placeholder.");
   if(bodyCount>0&&sampleValues.length>bodyCount)throw Error("Remove extra sample values or add the matching placeholders.");
   if(templateHeaderText.trim()){
-   const h=templateHeaderText.trim(),vars=[...h.matchAll(/\\{\\{(\\d+)\\}\\}/g)].map(x=>Number(x[1]));
+   const h=templateHeaderText.trim(),vars=[...h.matchAll(/\{\{(\d+)\}\}/g)].map(x=>Number(x[1]));
    if(vars.length){const max=Math.max(...vars);if(vars.length!==max||sampleValues.length<max)throw Error("Header placeholders need matching sample values in the same order.");components.push({type:"HEADER",format:"TEXT",text:h,example:{header_text:[sampleValues.slice(0,max)]}})}
    else components.push({type:"HEADER",format:"TEXT",text:h});
   }
@@ -67,7 +67,7 @@ export default function App(){
    if(!labels.length||labels.length>3||labels.some(x=>x.length>25))throw Error("Add 1–3 quick-reply labels, each 25 characters or fewer.");
    components.push({type:"BUTTONS",buttons:labels.map(text=>({type:"QUICK_REPLY",text}))});
   }else if(templateButtonType==="URL"){
-   if(!/^https:\\/\\//i.test(templateButtonUrl.trim()))throw Error("Enter a complete HTTPS URL for the website button.");
+   if(!/^https:\/\//i.test(templateButtonUrl.trim()))throw Error("Enter a complete HTTPS URL for the website button.");
    if(!templateButtonText.trim()||templateButtonText.length>25)throw Error("Button text must be 1–25 characters.");
    components.push({type:"BUTTONS",buttons:[{type:"URL",text:templateButtonText.trim(),url:templateButtonUrl.trim()}]});
   }else if(templateButtonType==="PHONE_NUMBER"){
@@ -80,7 +80,7 @@ export default function App(){
  };
  const createTemplate=async e=>{e.preventDefault();setTemplateSubmitting(true);try{const components=buildTemplateComponents();await api("/api/admin/whatsapp/templates",{method:"POST",body:JSON.stringify({name:newTemplateName,category:newTemplateCategory,language:newTemplateLanguage,components})});await loadTemplates();N("Template submitted to Meta for review. It can only be sent after approval.")}catch(e){N("Template creation: "+e.message)}finally{setTemplateSubmitting(false)}};
  const applyTemplatePreset=value=>{setTemplatePreset(value);if(value==="order_update"){NTC("UTILITY");NTN("order_status_update");setTemplateHeaderText("Order update");setTemplateBodyText("Hi {{1}}, your order {{2}} is now {{3}}. We’ll keep you updated.");setTemplateFooterText("Thank you for shopping with us.");setTemplateButtonType("NONE");setTemplateSamples("Ama, WF-1024, being prepared")}else if(value==="delivery_update"){NTC("UTILITY");NTN("delivery_update");setTemplateHeaderText("Delivery update");setTemplateBodyText("Hello {{1}}, your order {{2}} is on its way. Our delivery team will contact you on {{3}}.");setTemplateFooterText("Thank you for your patience.");setTemplateButtonType("PHONE_NUMBER");setTemplateButtonText("Call our team");setTemplateButtonPhone("233245323963");setTemplateSamples("Ama, WF-1024, 0245323963")}else if(value==="welcome"){NTC("MARKETING");NTN("welcome_customer");setTemplateHeaderText("Welcome to our store");setTemplateBodyText("Hello {{1}}, thanks for connecting with us. Explore our latest products and let us know how we can help.");setTemplateFooterText("We are happy to help.");setTemplateButtonType("URL");setTemplateButtonText("Browse catalogue");setTemplateButtonUrl("https://wa.me/c/233530471054");setTemplateSamples("Ama")}else if(value==="promotion"){NTC("MARKETING");NTN("new_arrivals_offer");setTemplateHeaderText("New arrivals are here");setTemplateBodyText("Hi {{1}}, discover our latest collection. Reply to this message if you need help choosing an item.");setTemplateFooterText("Terms and availability apply.");setTemplateButtonType("QUICK_REPLY");setTemplateQuickButtons("Show me,Talk to a person");setTemplateSamples("Ama")}};
- const templatePreviewBody=templateBodyText.replace(/\\{\\{(\\d+)\\}\\}/g,(_,n)=>templateSamples.split(",").map(x=>x.trim()).filter(Boolean)[Number(n)-1]||"Sample");
+ const templatePreviewBody=templateBodyText.replace(/\{\{(\d+)\}\}/g,(_,n)=>templateSamples.split(",").map(x=>x.trim()).filter(Boolean)[Number(n)-1]||"Sample");
  const loadGroups=async()=>{try{GR(await api("/api/admin/whatsapp/groups"))}catch(e){N(e.message)}};
  const createGroup=async e=>{e.preventDefault();try{const phones=groupPhones.split(/[\n,;]+/).map(x=>x.replace(/[^0-9]/g,"")).filter(x=>x.length>=7&&x.length<=15);if(phones.length&&!confirmOptIn)throw Error("Confirm every number has opted in.");await api("/api/admin/whatsapp/groups",{method:"POST",body:JSON.stringify({name:groupName,phones})});if(confirmOptIn)for(const phone of phones)await api("/api/admin/whatsapp/contacts/consent",{method:"POST",body:JSON.stringify({phone,opted_in:true,source:"admin-confirmed"})});GN("");GPH("");COI(false);await loadGroups();N("Group created.")}catch(e){N(e.message)}};
  const sendCampaign=async e=>{e.preventDefault();try{const c=await api("/api/admin/whatsapp/campaigns",{method:"POST",body:JSON.stringify({name:campaignName,group_id:campaignGroup,payload:{type:"text",text:{body:campaignText}}})});const r=await api("/api/admin/whatsapp/campaigns/"+c.id+"/send",{method:"POST",body:"{}"});N("Campaign complete: "+r.sent+" sent, "+r.failed+" failed.")}catch(e){N(e.message)}};
