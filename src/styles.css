@@ -172,3 +172,13 @@
 .template-json-preview{max-width:360px;margin:12px auto;font-size:12px}
 .template-json-preview pre{max-height:260px;overflow:auto;padding:10px;background:var(--surface-soft,#f6f7f9);border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:900px){.template-studio-grid{grid-template-columns:1fr}.template-preview-column{position:static}.template-two-col{grid-template-columns:1fr}}
+
+
+/* Saved template drafts */
+.template-drafts-bar{display:grid;grid-template-columns:minmax(130px,.7fr) minmax(180px,1fr) auto;gap:10px;align-items:center;padding:12px;margin:16px 0;border:1px solid var(--line,#e5e7eb);border-radius:12px;background:var(--surface-soft,#f8fafb)}
+.template-drafts-bar>div:first-child{display:grid;gap:3px}
+.template-drafts-bar small{font-size:11px;color:var(--muted,#667085)}
+.template-draft-actions{display:flex;gap:6px;flex-wrap:wrap}
+.template-draft-actions button{padding:8px 10px}
+.template-save-draft{width:100%;margin-top:16px}
+@media(max-width:760px){.template-drafts-bar{grid-template-columns:1fr}.template-draft-actions{display:grid;grid-template-columns:repeat(3,1fr)}}
