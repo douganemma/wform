@@ -708,6 +708,21 @@ export default {async fetch(req,env){
    return j({ok:true,message_id:mid,accepted:true});
   }catch(error){return j({error:String(error?.message||error)},502)}
  }
+ if(p==="/api/admin/whatsapp/template-media"&&req.method==="POST"){
+  if(!env.WA_ACCESS_TOKEN)return j({error:"WhatsApp access token is not configured."},400);
+  const form=await req.formData(),file=form.get("file");
+  if(!file||typeof file.arrayBuffer!=="function"||!file.size)return j({error:"Choose a carousel image."},400);
+  if(file.size>5*1024*1024)return j({error:"Carousel template images must be 5 MB or smaller."},413);
+  if(!["image/jpeg","image/png"].includes(file.type))return j({error:"Carousel template images must be JPG or PNG."},415);
+  const appId=env.META_APP_ID||"1013953047058135";
+  const startUrl=new URL("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+appId+"/uploads");
+  startUrl.searchParams.set("file_length",String(file.size));startUrl.searchParams.set("file_type",file.type);startUrl.searchParams.set("file_name",String(file.name||"carousel.jpg"));
+  const start=await fetch(startUrl.toString(),{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN}});
+  const session=await start.json();if(!start.ok||!session.id)return j({error:session.error?.message||"Meta could not start the image upload.",details:session.error||null},502);
+  const upload=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+session.id,{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN,file_offset:"0"},body:await file.arrayBuffer()});
+  const result=await upload.json();if(!upload.ok||!result.h)return j({error:result.error?.message||"Meta could not finish the image upload.",details:result.error||null},502);
+  return j({ok:true,handle:result.h,file_name:file.name});
+ }
  if(p==="/api/admin/whatsapp/media"&&req.method==="POST"){
   const form=await req.formData(),file=form.get("file");
   if(!file||typeof file.arrayBuffer!=="function"||!file.size)return j({error:"Choose a file to upload."},400);
