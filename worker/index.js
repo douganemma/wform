@@ -654,6 +654,7 @@ export default {async fetch(req,env){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_contacts(id TEXT PRIMARY KEY,phone TEXT NOT NULL UNIQUE,name TEXT DEFAULT '',labels TEXT DEFAULT '',notes TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_quick_replies(id TEXT PRIMARY KEY,title TEXT NOT NULL,body TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_template_drafts(id TEXT PRIMARY KEY,name TEXT NOT NULL,category TEXT NOT NULL,language TEXT NOT NULL,components_json TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
  }
  if(p==="/api/admin/whatsapp/quick-replies"&&req.method==="GET"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_quick_replies(id TEXT PRIMARY KEY,title TEXT NOT NULL,body TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
@@ -717,6 +718,26 @@ export default {async fetch(req,env){
   const r=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.WA_PHONE_NUMBER_ID+"/media",{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN},body:data});
   const d=await r.json();if(!r.ok)return j({error:d.error?.message||"Media upload failed."},502);
   return j({id:d.id,mime_type:file.type,file_name:file.name});
+ }
+ if(p==="/api/admin/whatsapp/template-drafts"&&req.method==="GET"){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_template_drafts(id TEXT PRIMARY KEY,name TEXT NOT NULL,category TEXT NOT NULL,language TEXT NOT NULL,components_json TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  const rows=(await env.DB.prepare("SELECT * FROM wa_template_drafts ORDER BY updated_at DESC,name COLLATE NOCASE").all()).results||[];
+  return j(rows.map(row=>({...row,components:dec(row.components_json)||[]})));
+ }
+ if(p==="/api/admin/whatsapp/template-drafts"&&req.method==="POST"){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_template_drafts(id TEXT PRIMARY KEY,name TEXT NOT NULL,category TEXT NOT NULL,language TEXT NOT NULL,components_json TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  const b=await req.json(),name=String(b.name||"").trim().toLowerCase(),category=String(b.category||"UTILITY").toUpperCase(),language=String(b.language||"en_US").trim(),components=Array.isArray(b.components)?b.components:[];
+  if(!/^[a-z0-9_]{1,512}$/.test(name))return j({error:"Draft name must use lowercase letters, numbers and underscores."},400);
+  if(!["UTILITY","MARKETING"].includes(category))return j({error:"Choose UTILITY or MARKETING."},400);
+  if(!language||language.length>20||!components.length)return j({error:"Language and template components are required."},400);
+  const id=String(b.id||uid()),json=enc(components);
+  await env.DB.prepare("INSERT INTO wa_template_drafts(id,name,category,language,components_json) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,category=excluded.category,language=excluded.language,components_json=excluded.components_json,updated_at=datetime('now')").bind(id,name,category,language,json).run();
+  return j({ok:true,id,name,category,language,components},201);
+ }
+ const templateDraftPrefix="/api/admin/whatsapp/template-drafts/";
+ if(p.startsWith(templateDraftPrefix)&&req.method==="DELETE"){
+  await env.DB.prepare("DELETE FROM wa_template_drafts WHERE id=?").bind(decodeURIComponent(p.slice(templateDraftPrefix.length))).run();
+  return j({ok:true});
  }
  if(p==="/api/admin/whatsapp/templates"&&req.method==="POST"){
   if(!env.WA_BUSINESS_ACCOUNT_ID||!env.WA_ACCESS_TOKEN)return j({error:"WhatsApp Business Account settings are missing."},400);
