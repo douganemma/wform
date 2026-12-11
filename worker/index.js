@@ -521,7 +521,7 @@ export default {async fetch(req,env){
  }
  if(p==="/api/admin/orders"&&req.method==="GET"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS whatsapp_orders(id TEXT PRIMARY KEY,product_id TEXT NOT NULL,product_name TEXT NOT NULL,customer_phone TEXT NOT NULL,customer_name TEXT DEFAULT '',quantity INTEGER NOT NULL DEFAULT 1,unit_price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',status TEXT NOT NULL DEFAULT 'new',whatsapp_message_id TEXT UNIQUE,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
-  return j((await env.DB.prepare("SELECT * FROM whatsapp_orders ORDER BY created_at DESC LIMIT 1000").all()).results||[]);
+  return j((await env.DB.prepare("SELECT o.*,p.image_url FROM whatsapp_orders o LEFT JOIN products p ON p.id=o.product_id ORDER BY o.created_at DESC LIMIT 1000").all()).results||[]);
  }
  const orderRoute=p.match(/^\/api\/admin\/orders\/([^/]+)$/);
  if(orderRoute&&req.method==="PATCH"){
