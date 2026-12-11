@@ -182,3 +182,16 @@
 .template-draft-actions button{padding:8px 10px}
 .template-save-draft{width:100%;margin-top:16px}
 @media(max-width:760px){.template-drafts-bar{grid-template-columns:1fr}.template-draft-actions{display:grid;grid-template-columns:repeat(3,1fr)}}
+
+
+/* Carousel template creation cards */
+.template-mode-switch{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}
+.template-card-editor{border:1px solid var(--line,#e6e8ec);border-radius:12px;padding:14px;margin:12px 0;background:var(--surface-soft,#f8f9fa)}
+.template-card-title{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.template-uploaded{display:inline-block;margin-top:6px;font-size:12px;color:var(--success,#16834b)}
+.template-carousel-preview{display:flex;gap:10px;overflow-x:auto;padding:10px 2px}
+.template-carousel-preview-card{flex:0 0 190px;background:#fff;border-radius:12px;padding:9px;color:#202b25;display:grid;gap:8px;box-shadow:0 1px 3px #0002}
+.template-carousel-image{height:105px;border-radius:8px;background:#e8eee9;display:grid;place-items:center;overflow:hidden;font-size:12px;color:#667}
+.template-carousel-image img{width:100%;height:100%;object-fit:cover}
+.template-carousel-preview-card b{font-size:13px}
+.template-carousel-preview-card small{color:#167b50;text-align:center;border-top:1px solid #e7ece8;padding-top:8px}
