@@ -123,28 +123,42 @@ async function wa(req,env){
    try{
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_ai_usage(id TEXT PRIMARY KEY,phone TEXT NOT NULL,model TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
-        const products=(await env.DB.prepare("SELECT id,name,description,price,currency,availability,category FROM products WHERE status='published' ORDER BY name COLLATE NOCASE LIMIT 80").all()).results||[];
+        const localProducts=(await env.DB.prepare("SELECT id,name,description,price,currency,availability,category,image_url,meta_product_id FROM products WHERE status='published' ORDER BY name COLLATE NOCASE LIMIT 100").all()).results||[];
+    let whatsappCatalogProducts=[];
+    try{
+     const catalogId=String(env.META_CATALOG_ID||"607437655172327");
+     const graphVersion=String(env.WA_GRAPH_VERSION||"v27.0");
+     let catalogUrl="https://graph.facebook.com/"+graphVersion+"/"+encodeURIComponent(catalogId)+"/products?fields=retailer_id,name,description,price,currency,availability,image_url,url&limit=100";
+     for(let page=0;catalogUrl&&page<5;page++){
+      const catalogResponse=await fetch(catalogUrl,{headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN}});
+      const catalogData=await catalogResponse.json();
+      if(!catalogResponse.ok)throw Error(catalogData.error?.message||"WhatsApp catalogue could not be read");
+      whatsappCatalogProducts.push(...(Array.isArray(catalogData.data)?catalogData.data:[]));
+      catalogUrl=catalogData.paging?.next||"";
+     }
+    }catch(error){console.error("WFORM_WHATSAPP_CATALOG_READ_ERROR",String(error?.message||error).slice(0,240))}
+    const products=whatsappCatalogProducts.length?whatsappCatalogProducts.filter(x=>x.retailer_id).map(x=>({id:String(x.retailer_id),name:String(x.name||""),description:String(x.description||""),price:x.price??"",currency:x.currency||"GHS",availability:String(x.availability||"in stock").toLowerCase(),category:"",image_url:x.image_url||"",url:x.url||""})):localProducts;
     const profileRow=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_business_profile'").first().catch(()=>null);
     const profile=dec(profileRow?.setting_value)||{};
     const history=(await env.DB.prepare("SELECT direction,message_type,body FROM wa_inbox_messages WHERE phone=? ORDER BY created_at DESC,id DESC LIMIT 12").bind(phone).all()).results||[];
     history.reverse();
-    const catalog=products.map(x=>({id:x.id,name:x.name,description:String(x.description||"").slice(0,260),price:Number(x.price),currency:x.currency||"GHS",availability:x.availability||"in stock",category:x.category||""}));
+    const catalog=products.map(x=>({id:x.id,name:x.name,description:String(x.description||"").slice(0,260),price:x.price,currency:x.currency||"GHS",availability:x.availability||"in stock",category:x.category||"",image_url:x.image_url||"",product_url:x.url||""}));
     const systemPrompt=[
      "You are the WhatsApp customer-service and shopping assistant for Lawrencia's product business in Patoako.",
      "Be warm, clear, concise and helpful. Use natural, simple English. Reply in the customer's language when you can do so reliably.",
-     "Answer only from the business profile, product catalogue and conversation history supplied below.",
+     "Answer only from the business profile, live WhatsApp catalogue (when available), W-Form product catalogue fallback and conversation history supplied below.",
      "Never invent product names, prices, stock, discounts, delivery fees, delivery times, payment details, opening hours, guarantees or order status.",
      "If a detail is missing or uncertain, say the team needs to confirm. Do not pretend a human has been notified unless the system actually notifies one.",
      "Business facts: Products are sold by Lawrencia in Patoako. She delivers all over AAK District. Do not claim nationwide Ghana delivery or a different dispatch location.",
-     "For product enquiries, give exact catalogue prices and availability. If a product is out of stock, say so. Suggest only published products in the catalogue.",
-     "When the customer asks to see, choose, buy, or get recommendations for products, select the most relevant in-stock catalogue product IDs and include them in product_ids so WhatsApp can show native product cards with cart controls. Do not select unrelated products. If no product matches, use an empty product_ids array and ask a concise clarifying question.",
+     "For product enquiries, give exact catalogue prices and availability. If a product is out of stock, say so. Suggest only products returned from the live WhatsApp catalogue or published W-Form catalogue fallback. Use the catalogue image and product URL as references; never invent a product URL. If the customer asks for a product link, include its exact product_url in your reply when available.",
+     "When the customer asks to see, choose, buy, or get recommendations for products, select the most relevant in-stock WhatsApp catalogue product IDs (retailer_id) and include them in product_ids so WhatsApp can show native product cards with cart controls and pictures. Do not select unrelated products. If no product matches, use an empty product_ids array and ask a concise clarifying question.",
      "When the customer is only asking a general question, set product_ids to an empty array.",
      "Do not claim an order is placed unless a WhatsApp product order has actually been received.",
      "Do not ask for card numbers, passwords, OTPs, or sensitive personal information.",
      "If the customer asks for a human, says stop, complains seriously, or asks about a topic not covered by the supplied facts, politely say the team needs to assist and avoid guessing.",
      "Return valid JSON only, with exactly these keys: reply (a customer-facing message under 100 words) and product_ids (an array of exact catalogue id strings, maximum 10). Do not include markdown or extra keys.",
      "BUSINESS PROFILE: "+JSON.stringify({name:profile.business_name||"Lawrencia",about:profile.about||"",description:profile.description||"",address:profile.address||"Patoako",opening_hours:profile.opening_hours||"",website:profile.website||"",email:profile.email||"",delivery:"All over AAK District"}),
-     "PRODUCT CATALOGUE: "+JSON.stringify(catalog)
+     "LIVE WHATSAPP PRODUCT CATALOGUE (or W-Form published catalogue fallback): "+JSON.stringify(catalog)
     ].join("\n");
     const messages=[{role:"system",content:systemPrompt},...history.map(x=>({role:x.direction==="in"?"user":"assistant",content:String(x.body||"").slice(0,1200)}))];
     const completion=await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast",{messages,max_tokens:360,temperature:0.2});
