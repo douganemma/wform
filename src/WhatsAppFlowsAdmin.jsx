@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 
 export default function WhatsAppFlowsAdmin({ api, notify }) {
   const [flows, setFlows] = useState([]);
@@ -11,7 +11,7 @@ export default function WhatsAppFlowsAdmin({ api, notify }) {
   const [flowId, setFlowId] = useState("");
   const [message, setMessage] = useState("Complete this short form to send us your order request.");
 
-  const refresh = useCallback(async () => {
+  const refresh = async () => {
     setLoading(true);
     try {
       const [flowRows, orderRows] = await Promise.all([
@@ -27,9 +27,9 @@ export default function WhatsAppFlowsAdmin({ api, notify }) {
     } finally {
       setLoading(false);
     }
-  }, [api, notify]);
+  };
 
-  useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => { refresh(); }, []);
 
   const createFlow = async () => {
     setCreating(true);
@@ -96,7 +96,7 @@ export default function WhatsAppFlowsAdmin({ api, notify }) {
         <div className="channel"><span className="badge green">Step 1</span><div><b>Product & customer</b><small>Choose a product, quantity, name, size and colour.</small></div></div>
         <div className="channel"><span className="badge green">Step 2</span><div><b>Delivery details</b><small>Enter town, full address and instructions, then submit.</small></div></div>
       </div>
-      <p className="muted tiny">The product choices are a snapshot taken when the Flow is created. If you add products later, create a refreshed Flow and publish that version. Meta validates the uploaded Flow JSON and controls final publishing.</p>
+      <p className="muted tiny">The product choices are loaded from your currently published, in-stock W-Form products whenever the Flow is sent. Meta validates the uploaded Flow JSON and controls final publishing.</p>
     </div>
 
     <div className="panel">
