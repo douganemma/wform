@@ -19,7 +19,7 @@ A completed Flow response is stored in `wa_flow_submissions`. If the selected pr
 - Create the order Flow from **W-Form Admin → WhatsApp Flows → Create order Flow**.
 - Review the draft in WhatsApp Manager if Meta reports validation issues, then publish it from W-Form or WhatsApp Manager.
 
-Meta controls Flow validation and publication. Creating a Flow draft in W-Form does not bypass Meta's review or account eligibility checks.
+Meta controls Flow validation and publication. W-Form surfaces any validation errors returned during the Flow JSON upload. Creating a Flow draft in W-Form does not bypass Meta's review or account eligibility checks.
 
 ## Sending
 
