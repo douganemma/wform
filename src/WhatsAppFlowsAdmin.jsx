@@ -36,7 +36,7 @@ export default function WhatsAppFlowsAdmin({ api, notify }) {
     try {
       const result = await api("/api/admin/whatsapp/flows", {
         method: "POST",
-        body: JSON.stringify({ name: "W-Form Order Flow " + new Date().toISOString().slice(0, 10) })
+        body: JSON.stringify({ name: "W-Form Order Flow " + new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14) })
       });
       notify("Order Flow created in Meta and its form uploaded. Review it, then publish it.");
       await refresh();
