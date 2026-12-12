@@ -860,6 +860,8 @@ export default {async fetch(req,env){
   const choices=products.map(x=>({id:String(x.id),title:String(x.name).slice(0,30),description:(String(x.currency||"GHS").toUpperCase()+" "+Number(x.price).toFixed(2)).slice(0,80)}));
   const flowJson={
    version:"7.3",
+   data_api_version:"4.0",
+   routing_model:{ORDER_DETAILS:["DELIVERY_DETAILS"],DELIVERY_DETAILS:[]},
    screens:[
     {id:"ORDER_DETAILS",title:"Your order",data:{
      phone:{type:"string","__example__":"233245323963"},flow_id:{type:"string","__example__":"123456789"},flow_token:{type:"string","__example__":"wform-flow-token"},
