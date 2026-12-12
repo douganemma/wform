@@ -11,6 +11,39 @@ export default function WhatsAppFlowsAdmin({ api, notify }) {
   const [flowId, setFlowId] = useState("");
   const [screenId, setScreenId] = useState("ORDER");
   const [message, setMessage] = useState("Complete this short form to send us your order request.");
+  const [expandedId, setExpandedId] = useState("");
+
+  const responseFields = row => {
+    try {
+      const parsed = typeof row.response_json === "string" ? JSON.parse(row.response_json) : (row.response_json || {});
+      const data = parsed?.data && typeof parsed.data === "object" ? parsed.data : parsed;
+      return data && typeof data === "object" && !Array.isArray(data) ? data : { response: data };
+    } catch {
+      return { response: row.response_json || "No response payload stored" };
+    }
+  };
+  const displayValue = value => value == null || value === "" ? "—" : typeof value === "object" ? JSON.stringify(value) : String(value);
+  const exportCsv = () => {
+    const baseColumns = ["created_at", "customer_phone", "customer_name", "product_name", "product_id", "quantity", "size", "color", "delivery_town", "delivery_address", "delivery_notes", "flow_id", "flow_token", "order_id", "id"];
+    const allFields = [...new Set(submissions.flatMap(row => Object.keys(responseFields(row))))];
+    const columns = [...baseColumns, ...allFields.filter(key => !baseColumns.includes(key))];
+    const rows = [columns, ...submissions.map(row => {
+      const answers = responseFields(row);
+      return columns.map(key => row[key] ?? answers[key] ?? "");
+    })];
+    const csv = "\\uFEFF" + rows.map(row => row.map(value => {
+      const text = displayValue(value);
+      return '"' + text.replace(/"/g, '""') + '"';
+    }).join(",")).join("\\r\\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "whatsapp-flow-submissions.csv";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
 
   const refresh = async () => {
     setLoading(true);
@@ -124,9 +157,9 @@ export default function WhatsAppFlowsAdmin({ api, notify }) {
     </form>
 
     <div className="panel">
-      <div className="section-head"><div><p className="eyebrow">CUSTOMER RESPONSES</p><h2>Flow order submissions</h2><p className="muted">Responses are saved here and product selections are also added to WhatsApp Orders when the product is still published.</p></div><span className="badge">{submissions.length} submissions</span></div>
+      <div className="section-head"><div><p className="eyebrow">CUSTOMER RESPONSES</p><h2>Flow order submissions</h2><p className="muted">Open any submission to view every answer received from Meta. Export includes the saved answers and standard order fields.</p></div><div className="actions"><span className="badge">{submissions.length} submissions</span><button className="secondary" type="button" onClick={exportCsv} disabled={!submissions.length}>Export CSV</button></div></div>
       {submissions.length > 0 ? <div className="table-wrap"><table><thead><tr><th>DATE</th><th>CUSTOMER</th><th>PRODUCT</th><th>QTY</th><th>DELIVERY</th><th>DETAILS</th></tr></thead><tbody>
-        {submissions.map(row => <tr key={row.id}><td>{row.created_at || "—"}</td><td><b>{row.customer_name || "Customer"}</b><small>+{row.customer_phone}</small></td><td>{row.product_name || "Product unavailable"}<small>{[row.size, row.color].filter(Boolean).join(" · ")}</small></td><td>{row.quantity}</td><td>{[row.delivery_town, row.delivery_address].filter(Boolean).join(", ")}</td><td>{row.delivery_notes || "—"}</td></tr>)}
+        {submissions.map(row => <><tr key={row.id} className="clickable-row" onClick={() => setExpandedId(current => current === row.id ? "" : row.id)}><td>{row.created_at || "—"}</td><td><b>{row.customer_name || "Customer"}</b><small>+{row.customer_phone}</small></td><td>{row.product_name || "Product unavailable"}<small>{[row.size, row.color].filter(Boolean).join(" · ")}</small></td><td>{row.quantity}</td><td>{[row.delivery_town, row.delivery_address].filter(Boolean).join(", ")}</td><td><button className="secondary" type="button" onClick={event => { event.stopPropagation(); setExpandedId(current => current === row.id ? "" : row.id); }}>{expandedId === row.id ? "Hide answers" : "View answers"}</button></td></tr>{expandedId === row.id && <tr key={row.id + "-details"}><td colSpan="6"><div className="flow-answer-details"><b>All submitted answers</b><dl>{Object.entries(responseFields(row)).map(([key, value]) => <div key={key}><dt>{key.replace(/[_-]/g, " ")}</dt><dd>{displayValue(value)}</dd></div>)}</dl><small>Submission ID: {row.id}</small></div></td></tr>}</>)}
       </tbody></table></div> : <div className="empty"><b>No Flow submissions yet</b><p>Customer responses will appear here after they submit the WhatsApp form.</p></div>}
     </div>
   </div>;
