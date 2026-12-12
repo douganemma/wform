@@ -9,6 +9,7 @@ export default function WhatsAppFlowsAdmin({ api, notify }) {
   const [sending, setSending] = useState(false);
   const [phone, setPhone] = useState("");
   const [flowId, setFlowId] = useState("");
+  const [screenId, setScreenId] = useState("ORDER");
   const [message, setMessage] = useState("Complete this short form to send us your order request.");
 
   const refresh = async () => {
@@ -70,7 +71,7 @@ export default function WhatsAppFlowsAdmin({ api, notify }) {
     try {
       await api("/api/admin/whatsapp/flows/send", {
         method: "POST",
-        body: JSON.stringify({ phone, flow_id: flowId, body: message })
+        body: JSON.stringify({ phone, flow_id: flowId, screen_id: screenId, body: message })
       });
       notify("WhatsApp accepted the Flow message. Check the inbox for delivery status.");
       setPhone("");
@@ -117,6 +118,7 @@ export default function WhatsAppFlowsAdmin({ api, notify }) {
       <p className="muted">Send to a customer who has an active 24-hour customer-service window. For business-initiated messages outside that window, use an approved WhatsApp template with a Flow button.</p>
       <label className="label">Customer WhatsApp number<input value={phone} onChange={e => setPhone(e.target.value)} placeholder="233245323963" inputMode="tel" required /></label>
       <label className="label">Published Flow<select value={flowId} onChange={e => setFlowId(e.target.value)} required><option value="">Choose a published Flow</option>{flows.filter(f => f.status === "PUBLISHED").map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select></label>
+      <label className="label">Starting screen ID<input value={screenId} onChange={e => setScreenId(e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, ""))} placeholder="ORDER" required /><small>Enter the first screen ID exactly as it appears in your Meta Flow JSON. For your Test Flow, use ORDER.</small></label>
       <label className="label">Message<textarea rows="2" value={message} onChange={e => setMessage(e.target.value)} maxLength={1024} required /></label>
       <button className="primary" disabled={sending || !flowId}>{sending ? "Sending…" : "Send order Flow"}</button>
     </form>

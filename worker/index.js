@@ -925,10 +925,18 @@ export default {async fetch(req,env){
   const check=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+encodeURIComponent(flowId)+"?fields=id,name,status",{headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN}});
   const flow=await check.json();if(!check.ok)return j({error:flow.error?.message||"Could not check the selected Flow.",details:flow.error||null},502);
   if(flow.status!=="PUBLISHED")return j({error:"Publish this Flow in Meta before sending it."},400);
-  const products=(await env.DB.prepare("SELECT id,name,price,currency FROM products WHERE status='published' AND availability<>'out of stock' ORDER BY name COLLATE NOCASE LIMIT 100").all()).results||[];
-  if(!products.length)return j({error:"There are no published products available for this Flow."},400);
+  const screenId=String(b.screen_id||"ORDER_DETAILS").trim();
+  if(!/^[A-Z][A-Z0-9_]{0,59}$/.test(screenId))return j({error:"Enter a valid starting screen ID, for example ORDER."},400);
   const flowToken=uid();
-  const payload={type:"interactive",interactive:{type:"flow",header:{type:"text",text:"Place your order"},body:{text:String(b.body||"Complete this short form to send us your order request.").slice(0,1024)},footer:{text:"Lawrencia · Patoako"},action:{name:"flow",parameters:{flow_message_version:"3",flow_token:flowToken,flow_id:flowId,flow_cta:"Place order",flow_action:"navigate",flow_action_payload:{screen:"ORDER_DETAILS",data:{phone,flow_id:flowId,flow_token:flowToken,products:products.map(x=>({id:String(x.id),title:String(x.name).slice(0,30),description:(String(x.currency||"GHS").toUpperCase()+" "+Number(x.price).toFixed(2)).slice(0,80)}))}}}}}};
+  const flowActionPayload={screen:screenId};
+  // The simple/custom Flow created in Meta has no dynamic screen data.
+  // Only the built-in W-Form Flow expects its product and contact data payload.
+  if(screenId==="ORDER_DETAILS"){
+   const products=(await env.DB.prepare("SELECT id,name,price,currency FROM products WHERE status='published' AND availability<>'out of stock' ORDER BY name COLLATE NOCASE LIMIT 100").all()).results||[];
+   if(!products.length)return j({error:"There are no published products available for this Flow."},400);
+   flowActionPayload.data={phone,flow_id:flowId,flow_token:flowToken,products:products.map(x=>({id:String(x.id),title:String(x.name).slice(0,30),description:(String(x.currency||"GHS").toUpperCase()+" "+Number(x.price).toFixed(2)).slice(0,80)}))};
+  }
+  const payload={type:"interactive",interactive:{type:"flow",header:{type:"text",text:"Place your order"},body:{text:String(b.body||"Complete this short form to send us your order request.").slice(0,1024)},footer:{text:"Lawrencia · Patoako"},action:{name:"flow",parameters:{flow_message_version:"3",flow_token:flowToken,flow_id:flowId,flow_cta:"Place order",flow_action:"navigate",flow_action_payload:flowActionPayload}}}};
   try{
    const sent=await send(env,phone,payload),messageId=sent?.messages?.[0]?.id||null;
    await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
