@@ -480,6 +480,40 @@ export default {async fetch(req,env){
  if(p==="/api/public/forms"&&req.method==="GET")return j((await env.DB.prepare("SELECT id,title,slug,description FROM forms WHERE status='published'").all()).results);
  let pub=p.match(/^\/api\/public\/forms\/([^/]+)$/);if(pub&&req.method==="GET"){const f=await env.DB.prepare("SELECT * FROM forms WHERE slug=? AND status='published'").bind(pub[1]).first();return f?j({...f,fields:await getFields(env.DB,f.id)}):j({error:"Not found"},404)}
  if(p==="/api/public/submissions"&&req.method==="POST"){const b=await req.json(),f=await env.DB.prepare("SELECT * FROM forms WHERE slug=? AND status='published'").bind(b.slug).first();if(!f)return j({error:"Form not found"},404);if(!b.consent)return j({error:"Consent is required"},400);const fs=await getFields(env.DB,f.id),vals=b.values||{};for(const x of fs){const v=vals[x.field_key];if(x.required&&(v===undefined||v===null||v===""))return j({error:x.label+" is required"},400);if(v!==undefined&&["single_select","select","multi_select"].includes(x.type)){const a=Array.isArray(v)?v:[v],opts=dec(x.options_json)||[];if(a.some(z=>!opts.includes(z)))return j({error:"Invalid choice for "+x.label},400)}}const sid=uid();await env.DB.prepare("INSERT INTO submissions(id,form_id,source,contact_phone,contact_name,consent) VALUES(?,?,'web',?,?,1)").bind(sid,f.id,vals.phone||null,vals.full_name||null).run();for(const x of fs)if(Object.hasOwn(vals,x.field_key))await env.DB.prepare("INSERT INTO responses(id,submission_id,field_id,value_json) VALUES(?,?,?,?)").bind(uid(),sid,x.id,JSON.stringify(vals[x.field_key])).run();return j({ok:true,id:sid,message:f.confirmation_message},201)}
+ if(p==="/api/admin/whatsapp/profile-picture"&&req.method==="GET"){
+  if(!env.WA_PHONE_NUMBER_ID||!env.WA_ACCESS_TOKEN)return j({error:"WhatsApp credentials are not configured."},400);
+  const url="https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+encodeURIComponent(env.WA_PHONE_NUMBER_ID)+"/whatsapp_business_profile?fields=profile_picture_url";
+  const response=await fetch(url,{headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN}});
+  const data=await response.json();
+  if(!response.ok)return j({error:data.error?.message||"Meta could not retrieve the WhatsApp profile picture.",details:data.error||null},502);
+  const profile=Array.isArray(data.data)?data.data[0]||{}:data;
+  return j({profile_picture_url:profile.profile_picture_url||""});
+ }
+ if(p==="/api/admin/whatsapp/profile-picture"&&req.method==="POST"){
+  if(!env.WA_PHONE_NUMBER_ID||!env.WA_ACCESS_TOKEN)return j({error:"WhatsApp credentials are not configured."},400);
+  const form=await req.formData(),file=form.get("file");
+  if(!file||typeof file.arrayBuffer!=="function"||!file.size)return j({error:"Choose a JPG image to upload."},400);
+  if(file.type!=="image/jpeg")return j({error:"WhatsApp profile pictures must be JPG/JPEG images."},415);
+  if(file.size>5*1024*1024)return j({error:"Profile picture must be 5 MB or smaller."},413);
+  const appId=env.META_APP_ID||"1013953047058135";
+  const startUrl=new URL("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+appId+"/uploads");
+  startUrl.searchParams.set("file_length",String(file.size));
+  startUrl.searchParams.set("file_type",file.type);
+  startUrl.searchParams.set("file_name",String(file.name||"whatsapp-profile.jpg").slice(0,255));
+  const start=await fetch(startUrl.toString(),{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN}});
+  const session=await start.json();
+  if(!start.ok||!session.id)return j({error:session.error?.message||"Meta could not start the profile picture upload.",details:session.error||null},502);
+  const upload=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+session.id,{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN,file_offset:"0"},body:await file.arrayBuffer()});
+  const uploaded=await upload.json();
+  if(!upload.ok||!uploaded.h)return j({error:uploaded.error?.message||"Meta could not finish the profile picture upload.",details:uploaded.error||null},502);
+  const update=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+encodeURIComponent(env.WA_PHONE_NUMBER_ID)+"/whatsapp_business_profile",{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN,"content-type":"application/json"},body:JSON.stringify({messaging_product:"whatsapp",profile_picture_handle:uploaded.h})});
+  const result=await update.json();
+  if(!update.ok)return j({error:result.error?.message||"Meta rejected the WhatsApp profile picture update. Check that the access token has whatsapp_business_management permission.",details:result.error||null},502);
+  const profileResponse=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+encodeURIComponent(env.WA_PHONE_NUMBER_ID)+"/whatsapp_business_profile?fields=profile_picture_url",{headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN}});
+  const profileData=await profileResponse.json();
+  const profile=Array.isArray(profileData.data)?profileData.data[0]||{}:profileData;
+  return j({ok:true,profile_picture_url:profile.profile_picture_url||"",meta:result});
+ }
  if(p==="/api/admin/whatsapp/business-profile"&&req.method==="GET"){
   await ensureAppSettings(env.DB);
   const row=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_business_profile'").first();
