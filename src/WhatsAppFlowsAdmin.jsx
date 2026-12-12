@@ -23,7 +23,7 @@ export default function WhatsAppFlowsAdmin({ api, notify }) {
     }
   };
   const displayValue = value => value == null || value === "" ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
-  const fieldLabel = key => key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").replace(/\\b\\w/g, char => char.toUpperCase());
+  const fieldLabel = key => key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").replace(/\b\w/g, char => char.toUpperCase());
   const exportCsv = () => {
     const standardFields = [
       ["created_at", "Submission date"],
@@ -43,7 +43,7 @@ export default function WhatsAppFlowsAdmin({ api, notify }) {
     const reserved = new Set(standardFields.map(([key]) => key));
     const answerKeys = [...new Set(submissions.flatMap(row => Object.keys(responseFields(row))))].filter(key => !reserved.has(key));
     const columns = [...standardFields, ...answerKeys.map(key => [key, fieldLabel(key)])];
-    const escapeCell = value => '"' + displayValue(value).replace(/"/g, '""').replace(/\\r\\n|\\r|\\n/g, " ") + '"';
+    const escapeCell = value => '"' + displayValue(value).replace(/"/g, '""').replace(/\r\n|\r|\n/g, " ") + '"';
     const lines = [
       columns.map(([, label]) => escapeCell(label)).join(","),
       ...submissions.map(row => {
@@ -51,7 +51,7 @@ export default function WhatsAppFlowsAdmin({ api, notify }) {
         return columns.map(([key]) => escapeCell(row[key] ?? answers[key] ?? "")).join(",");
       })
     ];
-    const csv = "\\uFEFF" + lines.join("\\r\\n");
+    const csv = "\uFEFF" + lines.join("\r\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
