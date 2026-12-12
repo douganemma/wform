@@ -65,7 +65,7 @@ async function wa(req,env){
   const interactive=m.interactive?.button_reply||m.interactive?.list_reply;
   const nativeOrderItems=Array.isArray(m.order?.product_items)?m.order.product_items:[];
   const nativeOrderSummary=nativeOrderItems.map(x=>String(x.product_retailer_id||"product")+" × "+Math.max(1,Number(x.quantity)||1)).join(", ");
-  const text=String(m.text?.body||m.button?.text||interactive?.id||interactive?.title||m.image?.caption||m.video?.caption||m.document?.caption||(nativeOrderItems.length?"Product order: "+nativeOrderSummary:m.type?.toUpperCase())||"").trim();
+  const text=String(m.text?.body||m.button?.text||interactive?.id||interactive?.title||m.image?.caption||m.video?.caption||m.document?.caption||m.interactive?.nfm_reply?.body||(nativeOrderItems.length?"Product order: "+nativeOrderSummary:m.type?.toUpperCase())||"").trim();
   const messageId=m.id;
   if(!phone)continue;
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_threads(phone TEXT PRIMARY KEY,display_name TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
@@ -106,6 +106,40 @@ async function wa(req,env){
    continue;
   }
   if(messageId&&!inbound.meta.changes)continue;
+  if(m.type==="interactive"&&m.interactive?.nfm_reply){
+   const rawFlowResponse=m.interactive.nfm_reply.response_json;
+   const flowResponse=typeof rawFlowResponse==="string"?dec(rawFlowResponse):(rawFlowResponse||{});
+   const flowData=flowResponse?.data&&typeof flowResponse.data==="object"?flowResponse.data:flowResponse;
+   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_flow_submissions(id TEXT PRIMARY KEY,flow_id TEXT,flow_token TEXT,customer_phone TEXT NOT NULL,customer_name TEXT DEFAULT '',product_id TEXT,product_name TEXT DEFAULT '',quantity INTEGER NOT NULL DEFAULT 1,size TEXT DEFAULT '',color TEXT DEFAULT '',delivery_town TEXT DEFAULT '',delivery_address TEXT DEFAULT '',delivery_notes TEXT DEFAULT '',response_json TEXT NOT NULL,whatsapp_message_id TEXT UNIQUE,order_id TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+   const productId=String(flowData.product_id||"").slice(0,128);
+   const product=productId?await env.DB.prepare("SELECT id,name,price,currency FROM products WHERE id=? AND status='published'").bind(productId).first().catch(()=>null):null;
+   const quantity=Math.min(100,Math.max(1,Number.parseInt(flowData.quantity,10)||1));
+   const customerName=String(flowData.customer_name||profileName||"").trim().slice(0,120);
+   const customerPhone=String(phone);
+   const town=String(flowData.delivery_town||"").trim().slice(0,120);
+   const address=String(flowData.delivery_address||"").trim().slice(0,500);
+   const size=String(flowData.size||"").trim().slice(0,80);
+   const color=String(flowData.color||"").trim().slice(0,80);
+   const notes=String(flowData.delivery_notes||"").trim().slice(0,500);
+   const flowToken=String(flowData.flow_token||flowResponse.flow_token||"").slice(0,256);
+   const submissionId=uid();
+   let orderId=null;
+   if(product){
+    orderId=uid();
+    await env.DB.prepare("INSERT OR IGNORE INTO whatsapp_orders(id,product_id,product_name,customer_phone,customer_name,quantity,unit_price,currency,status,whatsapp_message_id) VALUES(?,?,?,?,?,?,?,?, 'new',?)").bind(orderId,product.id,product.name,customerPhone,customerName,quantity,Number(product.price)||0,String(product.currency||"GHS").toUpperCase(),messageId||("flow:"+submissionId)).run();
+   }
+   await env.DB.prepare("INSERT OR IGNORE INTO wa_flow_submissions(id,flow_id,flow_token,customer_phone,customer_name,product_id,product_name,quantity,size,color,delivery_town,delivery_address,delivery_notes,response_json,whatsapp_message_id,order_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(submissionId,String(flowData.flow_id||"").slice(0,128),flowToken,customerPhone,customerName,product?.id||productId,product?.name||String(flowData.product_id||"").slice(0,160),quantity,size,color,town,address,notes,JSON.stringify(flowResponse),messageId||null,orderId).run();
+   const acknowledgement=product
+    ?"Thank you, "+(customerName||"")+". We received your order request for "+product.name+" (Qty "+quantity+"). Delivery location: "+[town,address].filter(Boolean).join(", ")+". Our team will contact you here to confirm availability, delivery cost and payment. Your order is a request, not a payment confirmation."
+    :"Thank you. We received your WhatsApp order form. Our team will review the details and contact you here to confirm your request.";
+   try{
+    const sent=await send(env,phone,{type:"text",text:{body:acknowledgement}});
+    await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out','text',?,?)").bind(uid(),phone,sent?.messages?.[0]?.id||null,acknowledgement).run();
+    await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,?,?,?,?)").bind(uid(),phone,"text",acknowledgement,sent?.messages?.[0]?.id||null).run();
+   }catch(error){console.error("WFORM_FLOW_ACK_ERROR",String(error?.message||error).slice(0,240))}
+   await env.DB.prepare("UPDATE wa_inbox_threads SET updated_at=datetime('now') WHERE phone=?").bind(phone).run();
+   continue;
+  }
   // Keep explicit registration commands and an in-progress form conversation on the existing form flow.
   const explicitFormCommand=/^(forms|start(?:\\s+[a-z0-9-]+)?|register)$/i.test(text);
   let activeFormConversation=null;
@@ -804,6 +838,104 @@ export default {async fetch(req,env){
   if(!question)return j({error:"Enter a customer question first."},400);
   const result=await env.AI.run("@cf/meta/llama-3.1-8b-instruct",{messages:[{role:"system",content:"Draft a concise, helpful WhatsApp customer-service reply. Do not invent business policies, prices, or facts. If context is insufficient, say what needs confirmation. This is a draft for human approval; do not claim it was sent."},{role:"user",content:"Business information:\n"+context+"\n\nCustomer question:\n"+question}]});
   return j({draft:result.response||result.output_text||""});
+ }
+ if(p==="/api/admin/whatsapp/flows"&&req.method==="GET"){
+  if(!env.WA_BUSINESS_ACCOUNT_ID||!env.WA_ACCESS_TOKEN)return j({error:"WhatsApp Business Account settings are missing."},400);
+  const url="https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.WA_BUSINESS_ACCOUNT_ID+"/flows?fields=id,name,status,categories,validation_errors&limit=100";
+  const r=await fetch(url,{headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN}}),d=await r.json();
+  if(!r.ok)return j({error:d.error?.message||"Could not retrieve WhatsApp Flows.",details:d.error||null},502);
+  return j(d.data||[]);
+ }
+ if(p==="/api/admin/whatsapp/flows"&&req.method==="POST"){
+  if(!env.WA_BUSINESS_ACCOUNT_ID||!env.WA_ACCESS_TOKEN)return j({error:"WhatsApp Business Account settings are missing."},400);
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  const products=(await env.DB.prepare("SELECT id,name,description,price,currency FROM products WHERE status='published' AND availability<>'out of stock' ORDER BY name COLLATE NOCASE LIMIT 100").all()).results||[];
+  if(!products.length)return j({error:"Publish at least one in-stock product before creating the order Flow."},400);
+  const b=await req.json().catch(()=>({}));
+  const name=String(b.name||("W-Form Order Flow "+new Date().toISOString().slice(0,10))).trim().slice(0,60);
+  const createUrl="https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.WA_BUSINESS_ACCOUNT_ID+"/flows";
+  const createdResponse=await fetch(createUrl,{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN,"content-type":"application/json"},body:JSON.stringify({name,categories:["OTHER"]})});
+  const created=await createdResponse.json();
+  if(!createdResponse.ok||!created.id)return j({error:created.error?.message||"Meta could not create the WhatsApp Flow.",details:created.error||null},502);
+  const choices=products.map(x=>({id:String(x.id),title:String(x.name).slice(0,30),description:(String(x.currency||"GHS").toUpperCase()+" "+Number(x.price).toFixed(2)).slice(0,80)}));
+  const flowJson={
+   version:"7.1",
+   screens:[
+    {id:"ORDER_DETAILS",title:"Your order",data:{
+     phone:{type:"string","__example__":"233245323963"},
+     products:{type:"array",items:{type:"object",properties:{id:{type:"string"},title:{type:"string"},description:{type:"string"}}},"__example__":choices.slice(0,3)}
+    },layout:{type:"SingleColumnLayout",children:[
+     {type:"TextHeading",text:"Place your order"},
+     {type:"TextBody",text:"Choose your product and tell us what you need. This is an order request; our team will confirm availability and delivery."},
+     {type:"Form",name:"order_details",children:[
+      {type:"Dropdown",name:"product_id",label:"Choose a product",required:true,"data-source":"${data.products}"},
+      {type:"TextInput",name:"quantity",label:"Quantity","input-type":"number",required:true,"init-value":"1"},
+      {type:"TextInput",name:"customer_name",label:"Your full name",required:true},
+      {type:"TextInput",name:"size",label:"Size (if applicable)"},
+      {type:"TextInput",name:"color",label:"Preferred colour (if applicable)"},
+      {type:"Footer",label:"Continue","on-click-action":{name:"navigate",next:{type:"screen",name:"DELIVERY_DETAILS"},payload:{
+       product_id:"${form.product_id}",quantity:"${form.quantity}",customer_name:"${form.customer_name}",customer_phone:"${data.phone}",size:"${form.size}",color:"${form.color}"
+      }}}
+     ]}
+    ]}},
+    {id:"DELIVERY_DETAILS",title:"Delivery details",terminal:true,data:{
+     product_id:{type:"string","__example__":String(products[0].id)},quantity:{type:"string","__example__":"1"},customer_name:{type:"string","__example__":"Ama"},customer_phone:{type:"string","__example__":"233245323963"},size:{type:"string","__example__":"Medium"},color:{type:"string","__example__":"Black"}
+    },layout:{type:"SingleColumnLayout",children:[
+     {type:"TextHeading",text:"Where should we deliver?"},
+     {type:"TextBody",text:"Enter your delivery location. We deliver across AAK District. The team will confirm the delivery arrangement with you."},
+     {type:"Form",name:"delivery_details",children:[
+      {type:"TextInput",name:"delivery_town",label:"Town / area",required:true},
+      {type:"TextArea",name:"delivery_address",label:"Full delivery address / landmark",required:true},
+      {type:"TextArea",name:"delivery_notes",label:"Additional delivery instructions"},
+      {type:"Footer",label:"Submit order request","on-click-action":{name:"complete",payload:{
+       product_id:"${data.product_id}",quantity:"${data.quantity}",customer_name:"${data.customer_name}",customer_phone:"${data.customer_phone}",size:"${data.size}",color:"${data.color}",delivery_town:"${form.delivery_town}",delivery_address:"${form.delivery_address}",delivery_notes:"${form.delivery_notes}"
+      }}}
+     ]}
+    ]}}
+   ]
+  };
+  const form=new FormData();
+  form.append("file",new Blob([JSON.stringify(flowJson)],{type:"application/json"}),"flow.json");
+  form.append("name","flow.json");
+  form.append("asset_type","FLOW_JSON");
+  const assetUrl="https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+created.id+"/assets";
+  const assetResponse=await fetch(assetUrl,{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN},body:form});
+  const asset=await assetResponse.json();
+  if(!assetResponse.ok)return j({error:asset.error?.message||"The Flow was created, but Meta rejected its JSON asset. The draft remains in WhatsApp Manager.",flow_id:created.id,details:asset.error||asset},502);
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_flows(flow_id TEXT PRIMARY KEY,name TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  await env.DB.prepare("INSERT INTO wa_flows(flow_id,name) VALUES(?,?) ON CONFLICT(flow_id) DO UPDATE SET name=excluded.name,updated_at=datetime('now')").bind(created.id,name).run();
+  return j({ok:true,flow_id:created.id,name,status:"DRAFT",asset,product_count:products.length},201);
+ }
+ const flowPublishMatch=p.match(/^\/api\/admin\/whatsapp\/flows\/([^/]+)\/publish$/);
+ if(flowPublishMatch&&req.method==="POST"){
+  if(!env.WA_ACCESS_TOKEN)return j({error:"WhatsApp access token is not configured."},400);
+  const flowId=decodeURIComponent(flowPublishMatch[1]);
+  const r=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+encodeURIComponent(flowId)+"/publish",{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN}});
+  const d=await r.json();if(!r.ok)return j({error:d.error?.message||"Meta could not publish this Flow.",details:d.error||null},502);
+  return j({ok:true,flow_id:flowId,...d});
+ }
+ if(p==="/api/admin/whatsapp/flows/send"&&req.method==="POST"){
+  const b=await req.json(),phone=String(b.phone||"").replace(/[^0-9]/g,""),flowId=String(b.flow_id||"").trim();
+  if(phone.length<7||phone.length>15)return j({error:"Enter the customer's WhatsApp number with country code."},400);
+  if(!flowId)return j({error:"Choose a published WhatsApp Flow."},400);
+  if(!env.WA_PHONE_NUMBER_ID||!env.WA_ACCESS_TOKEN)return j({error:"WhatsApp sending credentials are missing."},400);
+  const check=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+encodeURIComponent(flowId)+"?fields=id,name,status",{headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN}});
+  const flow=await check.json();if(!check.ok)return j({error:flow.error?.message||"Could not check the selected Flow.",details:flow.error||null},502);
+  if(flow.status!=="PUBLISHED")return j({error:"Publish this Flow in Meta before sending it."},400);
+  const products=(await env.DB.prepare("SELECT id,name,price,currency FROM products WHERE status='published' AND availability<>'out of stock' ORDER BY name COLLATE NOCASE LIMIT 100").all()).results||[];
+  if(!products.length)return j({error:"There are no published products available for this Flow."},400);
+  const payload={type:"interactive",interactive:{type:"flow",header:{type:"text",text:"Place your order"},body:{text:String(b.body||"Complete this short form to send us your order request.").slice(0,1024)},footer:{text:"Lawrencia · Patoako"},action:{name:"flow",parameters:{flow_message_version:"3",flow_token:uid(),flow_id:flowId,flow_cta:"Place order",flow_action:"navigate",flow_action_payload:{screen:"ORDER_DETAILS",data:{phone,products:products.map(x=>({id:String(x.id),title:String(x.name).slice(0,30),description:(String(x.currency||"GHS").toUpperCase()+" "+Number(x.price).toFixed(2)).slice(0,80)}))}}}}}};
+  try{
+   const sent=await send(env,phone,payload),messageId=sent?.messages?.[0]?.id||null;
+   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+   await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,?,?,?,?)").bind(uid(),phone,"interactive_flow",String(b.body||"Order Flow"),messageId).run();
+   return j({ok:true,message_id:messageId,accepted:true});
+  }catch(error){return j({error:String(error?.message||error)},502)}
+ }
+ if(p==="/api/admin/whatsapp/flows/submissions"&&req.method==="GET"){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_flow_submissions(id TEXT PRIMARY KEY,flow_id TEXT,flow_token TEXT,customer_phone TEXT NOT NULL,customer_name TEXT DEFAULT '',product_id TEXT,product_name TEXT DEFAULT '',quantity INTEGER NOT NULL DEFAULT 1,size TEXT DEFAULT '',color TEXT DEFAULT '',delivery_town TEXT DEFAULT '',delivery_address TEXT DEFAULT '',delivery_notes TEXT DEFAULT '',response_json TEXT NOT NULL,whatsapp_message_id TEXT UNIQUE,order_id TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  const rows=(await env.DB.prepare("SELECT id,flow_id,customer_phone,customer_name,product_id,product_name,quantity,size,color,delivery_town,delivery_address,delivery_notes,order_id,created_at FROM wa_flow_submissions ORDER BY created_at DESC LIMIT 100").all()).results||[];
+  return j(rows);
  }
  if(p==="/api/admin/whatsapp/status")return j({configured:!!(env.WA_PHONE_NUMBER_ID&&env.WA_ACCESS_TOKEN&&env.WA_VERIFY_TOKEN&&env.META_APP_SECRET),webhook:"/webhooks/whatsapp"});
  return env.ASSETS ? env.ASSETS.fetch(req) : j({error:"Not found"},404)
