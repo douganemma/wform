@@ -71,6 +71,7 @@ async function wa(req,env){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_threads(phone TEXT PRIMARY KEY,display_name TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   await env.DB.prepare("ALTER TABLE wa_inbox_threads ADD COLUMN ai_paused INTEGER NOT NULL DEFAULT 0").run().catch(()=>{});
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_messages(id TEXT PRIMARY KEY,phone TEXT NOT NULL,direction TEXT NOT NULL,message_type TEXT DEFAULT 'text',message_id TEXT UNIQUE,body TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  await env.DB.prepare("ALTER TABLE wa_inbox_threads ADD COLUMN last_read_at TEXT").run().catch(()=>{});
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_contacts(id TEXT PRIMARY KEY,phone TEXT NOT NULL UNIQUE,name TEXT DEFAULT '',labels TEXT DEFAULT '',notes TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   const profileName=value.contacts?.find(x=>x.wa_id===phone)?.profile?.name||"";
@@ -646,7 +647,7 @@ export default {async fetch(req,env){
  };
  if(p==="/api/admin/whatsapp/inbox"&&req.method==="GET"){
   await ensureInbox();
-  const rows=await env.DB.prepare("SELECT t.phone id,t.phone wa_id,t.display_name contact_name,'WhatsApp' form_title,'new' state,(SELECT body FROM wa_inbox_messages m WHERE m.phone=t.phone ORDER BY m.created_at DESC,m.id DESC LIMIT 1) last_message,(SELECT direction FROM wa_inbox_messages m WHERE m.phone=t.phone ORDER BY m.created_at DESC,m.id DESC LIMIT 1) last_direction,(SELECT created_at FROM wa_inbox_messages m WHERE m.phone=t.phone ORDER BY m.created_at DESC,m.id DESC LIMIT 1) last_message_at,(SELECT COUNT(*) FROM wa_inbox_messages m WHERE m.phone=t.phone AND m.direction='in') incoming_count FROM wa_inbox_threads t ORDER BY COALESCE((SELECT created_at FROM wa_inbox_messages m WHERE m.phone=t.phone ORDER BY m.created_at DESC,m.id DESC LIMIT 1),t.updated_at) DESC").all();
+  const rows=await env.DB.prepare("SELECT t.phone id,t.phone wa_id,t.display_name contact_name,'WhatsApp' form_title,'new' state,(SELECT body FROM wa_inbox_messages m WHERE m.phone=t.phone ORDER BY m.created_at DESC,m.id DESC LIMIT 1) last_message,(SELECT direction FROM wa_inbox_messages m WHERE m.phone=t.phone ORDER BY m.created_at DESC,m.id DESC LIMIT 1) last_direction,(SELECT created_at FROM wa_inbox_messages m WHERE m.phone=t.phone ORDER BY m.created_at DESC,m.id DESC LIMIT 1) last_message_at,(SELECT COUNT(*) FROM wa_inbox_messages m WHERE m.phone=t.phone AND m.direction='in') incoming_count,(SELECT COUNT(*) FROM wa_inbox_messages m WHERE m.phone=t.phone AND m.direction='in' AND (t.last_read_at IS NULL OR m.created_at>t.last_read_at)) unread_count FROM wa_inbox_threads t ORDER BY COALESCE((SELECT created_at FROM wa_inbox_messages m WHERE m.phone=t.phone ORDER BY m.created_at DESC,m.id DESC LIMIT 1),t.updated_at) DESC").all();
   return j(rows.results||[]);
  }
  if(p==="/api/admin/whatsapp/inbox/start"&&req.method==="POST"){
@@ -693,6 +694,7 @@ export default {async fetch(req,env){
   await env.DB.prepare("ALTER TABLE wa_inbox_threads ADD COLUMN ai_paused INTEGER NOT NULL DEFAULT 0").run().catch(()=>{});
   const conversation=await env.DB.prepare("SELECT phone id,phone wa_id,display_name contact_name,COALESCE(ai_paused,0) ai_paused,'WhatsApp' form_title,'new' state FROM wa_inbox_threads WHERE phone=?").bind(phone).first();
   if(!conversation)return j({error:"Conversation not found"},404);
+  await env.DB.prepare("UPDATE wa_inbox_threads SET last_read_at=datetime('now') WHERE phone=?").bind(phone).run();
   const rows=await env.DB.prepare("SELECT id,direction,message_type,body,created_at,message_id FROM wa_inbox_messages WHERE phone=? ORDER BY created_at ASC,id ASC").bind(phone).all();
   return j({conversation,messages:rows.results||[]});
  }
