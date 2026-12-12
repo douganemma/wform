@@ -904,6 +904,7 @@ export default {async fetch(req,env){
   const assetResponse=await fetch(assetUrl,{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN},body:form});
   const asset=await assetResponse.json();
   if(!assetResponse.ok)return j({error:asset.error?.message||"The Flow was created, but Meta rejected its JSON asset. The draft remains in WhatsApp Manager.",flow_id:created.id,details:asset.error||asset},502);
+  if(Array.isArray(asset.validation_errors)&&asset.validation_errors.length){const messages=asset.validation_errors.map(x=>x.message||x.error||"Invalid Flow JSON").join(" | ");return j({error:"Meta created the Flow draft but found validation errors: "+messages,flow_id:created.id,validation_errors:asset.validation_errors},422)}
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_flows(flow_id TEXT PRIMARY KEY,name TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   await env.DB.prepare("INSERT INTO wa_flows(flow_id,name) VALUES(?,?) ON CONFLICT(flow_id) DO UPDATE SET name=excluded.name,updated_at=datetime('now')").bind(created.id,name).run();
   return j({ok:true,flow_id:created.id,name,status:"DRAFT",asset,product_count:products.length},201);
