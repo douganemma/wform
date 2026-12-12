@@ -946,7 +946,7 @@ export default {async fetch(req,env){
  }
  if(p==="/api/admin/whatsapp/flows/submissions"&&req.method==="GET"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_flow_submissions(id TEXT PRIMARY KEY,flow_id TEXT,flow_token TEXT,customer_phone TEXT NOT NULL,customer_name TEXT DEFAULT '',product_id TEXT,product_name TEXT DEFAULT '',quantity INTEGER NOT NULL DEFAULT 1,size TEXT DEFAULT '',color TEXT DEFAULT '',delivery_town TEXT DEFAULT '',delivery_address TEXT DEFAULT '',delivery_notes TEXT DEFAULT '',response_json TEXT NOT NULL,whatsapp_message_id TEXT UNIQUE,order_id TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
-  const rows=(await env.DB.prepare("SELECT id,flow_id,customer_phone,customer_name,product_id,product_name,quantity,size,color,delivery_town,delivery_address,delivery_notes,order_id,created_at FROM wa_flow_submissions ORDER BY created_at DESC LIMIT 100").all()).results||[];
+  const rows=(await env.DB.prepare("SELECT id,flow_id,flow_token,customer_phone,customer_name,product_id,product_name,quantity,size,color,delivery_town,delivery_address,delivery_notes,response_json,order_id,created_at FROM wa_flow_submissions ORDER BY created_at DESC LIMIT 100").all()).results||[];
   return j(rows);
  }
  if(p==="/api/admin/whatsapp/status")return j({configured:!!(env.WA_PHONE_NUMBER_ID&&env.WA_ACCESS_TOKEN&&env.WA_VERIFY_TOKEN&&env.META_APP_SECRET),webhook:"/webhooks/whatsapp"});
