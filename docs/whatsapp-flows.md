@@ -23,7 +23,7 @@ Meta controls Flow validation and publication. Creating a Flow draft in W-Form d
 
 ## Sending
 
-The W-Form sender sends an interactive Flow message. This is a customer-service message and can be sent inside the 24-hour customer-service window after the customer last messaged the business. To start a conversation outside that window, use an approved message template with a Flow button.
+The W-Form sender sends an interactive Flow message using the current Flow JSON 7.3 format. This is a customer-service message and can be sent inside the 24-hour customer-service window after the customer last messaged the business. To start a conversation outside that window, use an approved message template with a Flow button.
 
 ## Order handling
 
