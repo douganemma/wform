@@ -22,27 +22,45 @@ export default function WhatsAppFlowsAdmin({ api, notify }) {
       return { response: row.response_json || "No response payload stored" };
     }
   };
-  const displayValue = value => value == null || value === "" ? "—" : typeof value === "object" ? JSON.stringify(value) : String(value);
+  const displayValue = value => value == null || value === "" ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
+  const fieldLabel = key => key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").replace(/\b\w/g, char => char.toUpperCase());
   const exportCsv = () => {
-    const baseColumns = ["created_at", "customer_phone", "customer_name", "product_name", "product_id", "quantity", "size", "color", "delivery_town", "delivery_address", "delivery_notes", "flow_id", "flow_token", "order_id", "id"];
-    const allFields = [...new Set(submissions.flatMap(row => Object.keys(responseFields(row))))];
-    const columns = [...baseColumns, ...allFields.filter(key => !baseColumns.includes(key))];
-    const rows = [columns, ...submissions.map(row => {
-      const answers = responseFields(row);
-      return columns.map(key => row[key] ?? answers[key] ?? "");
-    })];
-    const csv = "\\uFEFF" + rows.map(row => row.map(value => {
-      const text = displayValue(value);
-      return '"' + text.replace(/"/g, '""') + '"';
-    }).join(",")).join("\\r\\n");
-    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+    const standardFields = [
+      ["created_at", "Submission date"],
+      ["customer_name", "Customer name"],
+      ["customer_phone", "Customer WhatsApp number"],
+      ["product_name", "Product"],
+      ["quantity", "Quantity"],
+      ["size", "Size"],
+      ["color", "Colour"],
+      ["delivery_town", "Delivery town"],
+      ["delivery_address", "Delivery address"],
+      ["delivery_notes", "Delivery notes"],
+      ["order_id", "W-Form order ID"],
+      ["flow_id", "WhatsApp Flow ID"],
+      ["id", "Submission ID"]
+    ];
+    const reserved = new Set(standardFields.map(([key]) => key));
+    const answerKeys = [...new Set(submissions.flatMap(row => Object.keys(responseFields(row))))].filter(key => !reserved.has(key));
+    const columns = [...standardFields, ...answerKeys.map(key => [key, fieldLabel(key)])];
+    const escapeCell = value => '"' + displayValue(value).replace(/"/g, '""').replace(/\r\n|\r|\n/g, " ") + '"';
+    const lines = [
+      columns.map(([, label]) => escapeCell(label)).join(","),
+      ...submissions.map(row => {
+        const answers = responseFields(row);
+        return columns.map(([key]) => escapeCell(row[key] ?? answers[key] ?? "")).join(",");
+      })
+    ];
+    const csv = "\uFEFF" + lines.join("\r\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
     link.download = "whatsapp-flow-submissions.csv";
     document.body.appendChild(link);
     link.click();
     link.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const refresh = async () => {
