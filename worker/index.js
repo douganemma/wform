@@ -859,10 +859,10 @@ export default {async fetch(req,env){
   if(!createdResponse.ok||!created.id)return j({error:created.error?.message||"Meta could not create the WhatsApp Flow.",details:created.error||null},502);
   const choices=products.map(x=>({id:String(x.id),title:String(x.name).slice(0,30),description:(String(x.currency||"GHS").toUpperCase()+" "+Number(x.price).toFixed(2)).slice(0,80)}));
   const flowJson={
-   version:"7.1",
+   version:"7.3",
    screens:[
     {id:"ORDER_DETAILS",title:"Your order",data:{
-     phone:{type:"string","__example__":"233245323963"},
+     phone:{type:"string","__example__":"233245323963"},flow_id:{type:"string","__example__":"123456789"},flow_token:{type:"string","__example__":"wform-flow-token"},
      products:{type:"array",items:{type:"object",properties:{id:{type:"string"},title:{type:"string"},description:{type:"string"}}},"__example__":choices.slice(0,3)}
     },layout:{type:"SingleColumnLayout",children:[
      {type:"TextHeading",text:"Place your order"},
@@ -879,7 +879,7 @@ export default {async fetch(req,env){
      ]}
     ]}},
     {id:"DELIVERY_DETAILS",title:"Delivery details",terminal:true,data:{
-     product_id:{type:"string","__example__":String(products[0].id)},quantity:{type:"string","__example__":"1"},customer_name:{type:"string","__example__":"Ama"},customer_phone:{type:"string","__example__":"233245323963"},size:{type:"string","__example__":"Medium"},color:{type:"string","__example__":"Black"}
+     product_id:{type:"string","__example__":String(products[0].id)},flow_id:{type:"string","__example__":"123456789"},flow_token:{type:"string","__example__":"wform-flow-token"},quantity:{type:"string","__example__":"1"},customer_name:{type:"string","__example__":"Ama"},customer_phone:{type:"string","__example__":"233245323963"},size:{type:"string","__example__":"Medium"},color:{type:"string","__example__":"Black"}
     },layout:{type:"SingleColumnLayout",children:[
      {type:"TextHeading",text:"Where should we deliver?"},
      {type:"TextBody",text:"Enter your delivery location. We deliver across AAK District. The team will confirm the delivery arrangement with you."},
@@ -924,7 +924,8 @@ export default {async fetch(req,env){
   if(flow.status!=="PUBLISHED")return j({error:"Publish this Flow in Meta before sending it."},400);
   const products=(await env.DB.prepare("SELECT id,name,price,currency FROM products WHERE status='published' AND availability<>'out of stock' ORDER BY name COLLATE NOCASE LIMIT 100").all()).results||[];
   if(!products.length)return j({error:"There are no published products available for this Flow."},400);
-  const payload={type:"interactive",interactive:{type:"flow",header:{type:"text",text:"Place your order"},body:{text:String(b.body||"Complete this short form to send us your order request.").slice(0,1024)},footer:{text:"Lawrencia · Patoako"},action:{name:"flow",parameters:{flow_message_version:"3",flow_token:uid(),flow_id:flowId,flow_cta:"Place order",flow_action:"navigate",flow_action_payload:{screen:"ORDER_DETAILS",data:{phone,products:products.map(x=>({id:String(x.id),title:String(x.name).slice(0,30),description:(String(x.currency||"GHS").toUpperCase()+" "+Number(x.price).toFixed(2)).slice(0,80)}))}}}}}};
+  const flowToken=uid();
+  const payload={type:"interactive",interactive:{type:"flow",header:{type:"text",text:"Place your order"},body:{text:String(b.body||"Complete this short form to send us your order request.").slice(0,1024)},footer:{text:"Lawrencia · Patoako"},action:{name:"flow",parameters:{flow_message_version:"3",flow_token:flowToken,flow_id:flowId,flow_cta:"Place order",flow_action:"navigate",flow_action_payload:{screen:"ORDER_DETAILS",data:{phone,flow_id:flowId,flow_token:flowToken,products:products.map(x=>({id:String(x.id),title:String(x.name).slice(0,30),description:(String(x.currency||"GHS").toUpperCase()+" "+Number(x.price).toFixed(2)).slice(0,80)}))}}}}}};
   try{
    const sent=await send(env,phone,payload),messageId=sent?.messages?.[0]?.id||null;
    await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
