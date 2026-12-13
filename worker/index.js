@@ -57,6 +57,7 @@ async function wa(req,env){
  }
  if(!messageValues.length)return new Response("EVENT_RECEIVED");
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_messages(id TEXT PRIMARY KEY,phone TEXT NOT NULL,direction TEXT NOT NULL,message_type TEXT DEFAULT 'text',message_id TEXT UNIQUE,body TEXT DEFAULT '',status TEXT DEFAULT 'sent',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_automation_waits(phone TEXT PRIMARY KEY,branches_json TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
  try{await env.DB.prepare("ALTER TABLE wa_inbox_messages ADD COLUMN status TEXT DEFAULT 'sent'").run()}catch{}
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_delivery_events(id TEXT PRIMARY KEY,message_id TEXT NOT NULL,status TEXT NOT NULL,recipient_id TEXT,event_timestamp TEXT,error_json TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
@@ -149,6 +150,18 @@ async function wa(req,env){
    await env.DB.prepare("UPDATE wa_inbox_threads SET updated_at=datetime('now') WHERE phone=?").bind(phone).run();
    continue;
   }
+  // A tap on an automation button/list row resumes only that option's saved branch.
+  if(m.type==="interactive"&&interactive?.id){
+   const waiting=await env.DB.prepare("SELECT branches_json FROM wa_automation_waits WHERE phone=? AND created_at>=datetime('now','-1 day')").bind(phone).first().catch(()=>null);
+   const branches=dec(waiting?.branches_json)||{};
+   const branchText=String(branches[interactive.id]||"").trim();
+   if(waiting&&Object.prototype.hasOwnProperty.call(branches,interactive.id)){
+    await env.DB.prepare("DELETE FROM wa_automation_waits WHERE phone=?").bind(phone).run();
+    if(branchText){const sent=await send(env,phone,{type:"text",text:{body:branchText.slice(0,4096)}});await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out','text',?,?)").bind(uid(),phone,sent?.messages?.[0]?.id||null,branchText).run();await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,?,?,?,?)").bind(uid(),phone,"text",branchText,sent?.messages?.[0]?.id||null).run();}
+    await env.DB.prepare("UPDATE wa_inbox_threads SET updated_at=datetime('now') WHERE phone=?").bind(phone).run();
+    continue;
+   }
+  }
   // Keep explicit registration commands and an in-progress form conversation on the existing form flow.
   const explicitFormCommand=/^(forms|start(?:\\s+[a-z0-9-]+)?|register)$/i.test(text);
   let activeFormConversation=null;
@@ -193,12 +206,19 @@ async function wa(req,env){
          const matched=operator==="equals"?incoming===needle:operator==="not_contains"?!incoming.includes(needle):incoming.includes(needle);
          const body=String(matched?step.yes_text:step.no_text||"").trim();if(!body)continue;
          payload={type:"text",text:{body:body.slice(0,4096)}};logText=(matched?"YES branch: ":"NO branch: ")+body;
-        }else if(step.type==="buttons"){
-         const labels=String(step.button_labels||"").split(",").map(x=>x.trim()).filter(Boolean).slice(0,3);
+        }else if(step.type==="buttons"||step.type==="menu"){
+         const labels=String(step.button_labels||"").split(",").map(x=>x.trim()).filter(Boolean).slice(0,step.type==="menu"?10:3);
          if(!labels.length)continue;
          const body=String(step.text||"Choose an option.").trim().slice(0,1024);
-         payload={type:"interactive",interactive:{type:"button",body:{text:body},action:{buttons:labels.map((label,index)=>({type:"reply",reply:{id:"workflow_choice_"+(index+1),title:label.slice(0,20)}}))}}};
-         kind="interactive";logText=body+" ["+labels.join(" / ")+"]";
+         const branchMap={};
+         const choices=labels.map((label,index)=>{const id="workflow_choice_"+(index+1);branchMap[id]=String(step.branch_replies?.[label]||"").trim();return {id,title:label.slice(0,step.type==="menu"?24:20)};});
+         if(step.type==="menu"){
+          payload={type:"interactive",interactive:{type:"list",body:{text:body},action:{button:"Choose",sections:[{title:"Options",rows:choices}]}}};
+         }else{
+          payload={type:"interactive",interactive:{type:"button",body:{text:body},action:{buttons:choices.map(choice=>({type:"reply",reply:{id:choice.id,title:choice.title}}))}}};
+         }
+         await env.DB.prepare("INSERT INTO wa_automation_waits(phone,branches_json,created_at) VALUES(?,?,datetime('now')) ON CONFLICT(phone) DO UPDATE SET branches_json=excluded.branches_json,created_at=datetime('now')").bind(phone,JSON.stringify(branchMap)).run();
+         kind=step.type==="menu"?"interactive_list":"interactive";logText=body+" ["+labels.join(" / ")+"]";
         }else if(step.type==="flow"){
          const flowId=String(step.flow_id||"");
          if(!flowId||!env.WA_ACCESS_TOKEN||!env.WA_PHONE_NUMBER_ID)continue;
@@ -222,6 +242,7 @@ async function wa(req,env){
         const sent=await send(env,phone,payload),outboundId=sent?.messages?.[0]?.id||null;
         await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out',?,?,?)").bind(uid(),phone,kind,outboundId,logText).run();
         await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,?,?,?,?)").bind(uid(),phone,kind,logText,outboundId).run();
+        if(step.type==="buttons"||step.type==="menu")break;
        }catch(stepError){console.error("WFORM_AUTOMATION_STEP_ERROR",String(stepError?.message||stepError).slice(0,240))}
       }
       await env.DB.prepare("UPDATE wa_inbox_threads SET updated_at=datetime('now') WHERE phone=?").bind(phone).run();
@@ -895,12 +916,15 @@ export default {async fetch(req,env){
   try{await env.DB.prepare("ALTER TABLE wa_automations ADD COLUMN workflow_json TEXT DEFAULT '[]'").run()}catch{}
   const action=["catalog","text","menu","handover","workflow"].includes(b.action)?b.action:"text";
   const responseText=String(b.response_text||"").trim().slice(0,4096),enabled=b.enabled===false?0:1,priority=Math.min(1000,Math.max(0,Number(b.priority)||0));
-  const workflow=Array.isArray(b.workflow)?b.workflow.slice(0,20).map(n=>({id:String(n.id||uid()).slice(0,80),type:["message","flow","catalog","handover","condition","buttons"].includes(n.type)?n.type:"message",text:String(n.text||"").slice(0,n.type==="flow"||n.type==="buttons"?1024:4096),flow_id:String(n.flow_id||"").slice(0,128),screen_id:String(n.screen_id||"ORDER_DETAILS").slice(0,60),condition_operator:["contains","equals","not_contains"].includes(n.condition_operator)?n.condition_operator:"contains",condition_value:String(n.condition_value||"").slice(0,200),yes_text:String(n.yes_text||"").slice(0,4096),no_text:String(n.no_text||"").slice(0,4096),button_labels:String(n.button_labels||"").slice(0,200)})):[];
+  const workflow=Array.isArray(b.workflow)?b.workflow.slice(0,20).map(n=>({id:String(n.id||uid()).slice(0,80),type:["message","flow","catalog","handover","condition","buttons","menu"].includes(n.type)?n.type:"message",text:String(n.text||"").slice(0,n.type==="flow"||n.type==="buttons"||n.type==="menu"?1024:4096),flow_id:String(n.flow_id||"").slice(0,128),screen_id:String(n.screen_id||"ORDER_DETAILS").slice(0,60),condition_operator:["contains","equals","not_contains"].includes(n.condition_operator)?n.condition_operator:"contains",condition_value:String(n.condition_value||"").slice(0,200),yes_text:String(n.yes_text||"").slice(0,4096),no_text:String(n.no_text||"").slice(0,4096),button_labels:String(n.button_labels||"").slice(0,250),branch_replies:Object.fromEntries(Object.entries(n.branch_replies&&typeof n.branch_replies==="object"?n.branch_replies:{}).slice(0,10).map(([key,value])=>[String(key).slice(0,24),String(value||"").slice(0,4096)]))})):[];
   if(!name||!keywords.length)return j({error:"Enter a rule name and at least one keyword."},400);
   if(action==="workflow"&&!workflow.length)return j({error:"Add at least one workflow step."},400);
   if(workflow.some(n=>n.type==="flow"&&!n.flow_id))return j({error:"Choose a published Flow for every Flow step."},400);
   if(workflow.some(n=>n.type==="condition"&&!n.condition_value.trim()))return j({error:"Enter match text for every condition block."},400);
-  if(workflow.some(n=>n.type==="buttons"&&!n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).length))return j({error:"Add at least one quick-reply button."},400);
+  if(workflow.some(n=>["buttons","menu"].includes(n.type)&&!n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).length))return j({error:"Add at least one option to every button or menu block."},400);
+  if(workflow.some(n=>n.type==="buttons"&&n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).length>3))return j({error:"Quick-reply buttons support up to three options."},400);
+  if(workflow.some(n=>n.type==="menu"&&n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).length>10))return j({error:"List menus support up to ten options."},400);
+  if(workflow.some(n=>["buttons","menu"].includes(n.type)&&n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).some(label=>!String(n.branch_replies[label]||"").trim())))return j({error:"Add a separate branch reply for every option."},400);
   await env.DB.prepare("INSERT INTO wa_automations(id,name,keywords_json,match_type,action,response_text,enabled,priority,workflow_json) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,keywords_json=excluded.keywords_json,match_type=excluded.match_type,action=excluded.action,response_text=excluded.response_text,enabled=excluded.enabled,priority=excluded.priority,workflow_json=excluded.workflow_json,updated_at=datetime('now')").bind(id,name,JSON.stringify(keywords),matchType,action,responseText,enabled,priority,JSON.stringify(workflow)).run();
   return j({ok:true,id});
  }
