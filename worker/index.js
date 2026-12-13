@@ -56,10 +56,16 @@ async function wa(req,env){
   }
  }
  if(!messageValues.length)return new Response("EVENT_RECEIVED");
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_messages(id TEXT PRIMARY KEY,phone TEXT NOT NULL,direction TEXT NOT NULL,message_type TEXT DEFAULT 'text',message_id TEXT UNIQUE,body TEXT DEFAULT '',status TEXT DEFAULT 'sent',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+ try{await env.DB.prepare("ALTER TABLE wa_inbox_messages ADD COLUMN status TEXT DEFAULT 'sent'").run()}catch{}
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_delivery_events(id TEXT PRIMARY KEY,message_id TEXT NOT NULL,status TEXT NOT NULL,recipient_id TEXT,event_timestamp TEXT,error_json TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
  for(const value of messageValues){
  for(const status of value.statuses||[]){
-  await env.DB.prepare("INSERT INTO wa_delivery_events(id,message_id,status,recipient_id,event_timestamp,error_json) VALUES(?,?,?,?,?,?)").bind(uid(),status.id,status.status,status.recipient_id||null,status.timestamp||null,JSON.stringify(status.errors||[])).run();
-  try{await env.DB.prepare("UPDATE wa_outbound_log SET status=? WHERE meta_message_id=?").bind(status.status,status.id).run()}catch{}
+  const deliveryStatus=["sent","delivered","read","failed"].includes(String(status.status||""))?String(status.status):"sent";
+  await env.DB.prepare("INSERT INTO wa_delivery_events(id,message_id,status,recipient_id,event_timestamp,error_json) VALUES(?,?,?,?,?,?)").bind(uid(),status.id,deliveryStatus,status.recipient_id||null,status.timestamp||null,JSON.stringify(status.errors||[])).run();
+  await env.DB.prepare("UPDATE wa_inbox_messages SET status=CASE WHEN status='read' THEN 'read' WHEN ?='read' THEN 'read' WHEN status='delivered' AND ?='sent' THEN 'delivered' WHEN status='failed' AND ?<>'read' THEN 'failed' ELSE ? END WHERE message_id=? AND direction='out'").bind(deliveryStatus,deliveryStatus,deliveryStatus,deliveryStatus,status.id).run();
+  await env.DB.prepare("UPDATE wa_outbound_log SET status=CASE WHEN status='read' THEN 'read' WHEN ?='read' THEN 'read' WHEN status='delivered' AND ?='sent' THEN 'delivered' WHEN status='failed' AND ?<>'read' THEN 'failed' ELSE ? END WHERE meta_message_id=?").bind(deliveryStatus,deliveryStatus,deliveryStatus,deliveryStatus,status.id).run();
  }
  for(const m of value.messages||[]){
   const phone=m.from;
@@ -71,7 +77,8 @@ async function wa(req,env){
   if(!phone)continue;
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_threads(phone TEXT PRIMARY KEY,display_name TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   await env.DB.prepare("ALTER TABLE wa_inbox_threads ADD COLUMN ai_paused INTEGER NOT NULL DEFAULT 0").run().catch(()=>{});
-  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_messages(id TEXT PRIMARY KEY,phone TEXT NOT NULL,direction TEXT NOT NULL,message_type TEXT DEFAULT 'text',message_id TEXT UNIQUE,body TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_messages(id TEXT PRIMARY KEY,phone TEXT NOT NULL,direction TEXT NOT NULL,message_type TEXT DEFAULT 'text',message_id TEXT UNIQUE,body TEXT DEFAULT '',status TEXT DEFAULT 'sent',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  try{await env.DB.prepare("ALTER TABLE wa_inbox_messages ADD COLUMN status TEXT DEFAULT 'sent'").run()}catch{}
   await env.DB.prepare("ALTER TABLE wa_inbox_threads ADD COLUMN last_read_at TEXT").run().catch(()=>{});
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_contacts(id TEXT PRIMARY KEY,phone TEXT NOT NULL UNIQUE,name TEXT DEFAULT '',labels TEXT DEFAULT '',notes TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
@@ -181,6 +188,17 @@ async function wa(req,env){
         if(step.type==="message"){
          const body=String(step.text||"").trim();if(!body)continue;
          payload={type:"text",text:{body:body.slice(0,4096)}};logText=body;
+        }else if(step.type==="condition"){
+         const incoming=String(text||"").toLowerCase().trim(),needle=String(step.condition_value||"").toLowerCase().trim(),operator=step.condition_operator||"contains";
+         const matched=operator==="equals"?incoming===needle:operator==="not_contains"?!incoming.includes(needle):incoming.includes(needle);
+         const body=String(matched?step.yes_text:step.no_text||"").trim();if(!body)continue;
+         payload={type:"text",text:{body:body.slice(0,4096)}};logText=(matched?"YES branch: ":"NO branch: ")+body;
+        }else if(step.type==="buttons"){
+         const labels=String(step.button_labels||"").split(",").map(x=>x.trim()).filter(Boolean).slice(0,3);
+         if(!labels.length)continue;
+         const body=String(step.text||"Choose an option.").trim().slice(0,1024);
+         payload={type:"interactive",interactive:{type:"button",body:{text:body},action:{buttons:labels.map((label,index)=>({type:"reply",reply:{id:"workflow_choice_"+(index+1),title:label.slice(0,20)}}))}}};
+         kind="interactive";logText=body+" ["+labels.join(" / ")+"]";
         }else if(step.type==="flow"){
          const flowId=String(step.flow_id||"");
          if(!flowId||!env.WA_ACCESS_TOKEN||!env.WA_PHONE_NUMBER_ID)continue;
@@ -701,7 +719,8 @@ export default {async fetch(req,env){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();try{await env.DB.prepare("ALTER TABLE products ADD COLUMN color TEXT DEFAULT ''").run()}catch{}try{await env.DB.prepare("ALTER TABLE products ADD COLUMN size TEXT DEFAULT ''").run()}catch{}try{await env.DB.prepare("ALTER TABLE products ADD COLUMN material TEXT DEFAULT ''").run()}catch{}try{await env.DB.prepare("ALTER TABLE products ADD COLUMN pattern TEXT DEFAULT ''").run()}catch{}try{await env.DB.prepare("ALTER TABLE products ADD COLUMN gender TEXT DEFAULT ''").run()}catch{}
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_threads(phone TEXT PRIMARY KEY,display_name TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   await env.DB.prepare("ALTER TABLE wa_inbox_threads ADD COLUMN last_read_at TEXT").run().catch(()=>{});
-  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_messages(id TEXT PRIMARY KEY,phone TEXT NOT NULL,direction TEXT NOT NULL,message_type TEXT DEFAULT 'text',message_id TEXT UNIQUE,body TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_messages(id TEXT PRIMARY KEY,phone TEXT NOT NULL,direction TEXT NOT NULL,message_type TEXT DEFAULT 'text',message_id TEXT UNIQUE,body TEXT DEFAULT '',status TEXT DEFAULT 'sent',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  try{await env.DB.prepare("ALTER TABLE wa_inbox_messages ADD COLUMN status TEXT DEFAULT 'sent'").run()}catch{}
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_business_events(id TEXT PRIMARY KEY,field TEXT NOT NULL,payload_json TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   const metrics=await env.DB.prepare("SELECT (SELECT COUNT(*) FROM whatsapp_orders WHERE created_at>=datetime('now','-30 days')) orders_30d,(SELECT COUNT(*) FROM whatsapp_orders WHERE created_at>=datetime('now','-7 days')) orders_7d,(SELECT COUNT(*) FROM whatsapp_orders WHERE status='new') new_orders,(SELECT COUNT(*) FROM whatsapp_orders WHERE status IN ('new','confirmed','processing')) pending_orders,(SELECT COUNT(*) FROM whatsapp_orders) orders_total,(SELECT COALESCE(SUM(unit_price*quantity),0) FROM whatsapp_orders WHERE status<>'cancelled' AND created_at>=datetime('now','-30 days')) sales_total,(SELECT COALESCE(AVG(unit_price*quantity),0) FROM whatsapp_orders WHERE status<>'cancelled' AND created_at>=datetime('now','-30 days')) average_order,(SELECT COUNT(*) FROM wa_inbox_messages m JOIN wa_inbox_threads t ON t.phone=m.phone WHERE m.direction='in' AND (t.last_read_at IS NULL OR m.created_at>t.last_read_at)) unread_messages,(SELECT COUNT(*) FROM wa_inbox_threads) conversations,(SELECT COUNT(*) FROM wa_inbox_messages WHERE direction='in' AND created_at>=datetime('now','start of day')) messages_today,(SELECT COUNT(*) FROM products WHERE status='published') published_products,(SELECT COUNT(*) FROM products WHERE availability='out of stock' AND status='published') out_of_stock").first();
   const orderDays=(await env.DB.prepare("SELECT date(created_at) day,COUNT(*) count FROM whatsapp_orders WHERE created_at>=datetime('now','-6 days','start of day') GROUP BY date(created_at)").all()).results||[];
@@ -752,7 +771,8 @@ export default {async fetch(req,env){
    const sent=await send(env,order.customer_phone,{type:"text",text:{body:message}});
    const messageId=sent?.messages?.[0]?.id||null;
    await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_threads(phone TEXT PRIMARY KEY,display_name TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
-   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_messages(id TEXT PRIMARY KEY,phone TEXT NOT NULL,direction TEXT NOT NULL,message_type TEXT DEFAULT 'text',message_id TEXT UNIQUE,body TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_messages(id TEXT PRIMARY KEY,phone TEXT NOT NULL,direction TEXT NOT NULL,message_type TEXT DEFAULT 'text',message_id TEXT UNIQUE,body TEXT DEFAULT '',status TEXT DEFAULT 'sent',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  try{await env.DB.prepare("ALTER TABLE wa_inbox_messages ADD COLUMN status TEXT DEFAULT 'sent'").run()}catch{}
    await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
    await env.DB.prepare("INSERT INTO wa_inbox_threads(phone,display_name) VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE wa_inbox_threads.display_name END,updated_at=datetime('now')").bind(order.customer_phone,order.customer_name||"").run();
    await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out','text',?,?)").bind(uid(),order.customer_phone,messageId,message).run();
@@ -765,11 +785,12 @@ export default {async fetch(req,env){
  }
  const ensureInbox=async()=>{
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_threads(phone TEXT PRIMARY KEY,display_name TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
-  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_messages(id TEXT PRIMARY KEY,phone TEXT NOT NULL,direction TEXT NOT NULL,message_type TEXT DEFAULT 'text',message_id TEXT UNIQUE,body TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_messages(id TEXT PRIMARY KEY,phone TEXT NOT NULL,direction TEXT NOT NULL,message_type TEXT DEFAULT 'text',message_id TEXT UNIQUE,body TEXT DEFAULT '',status TEXT DEFAULT 'sent',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  try{await env.DB.prepare("ALTER TABLE wa_inbox_messages ADD COLUMN status TEXT DEFAULT 'sent'").run()}catch{}
   await env.DB.prepare("INSERT INTO wa_inbox_threads(phone,display_name,updated_at) SELECT c.wa_id,COALESCE(s.contact_name,''),COALESCE(c.updated_at,CURRENT_TIMESTAMP) FROM conversations c LEFT JOIN submissions s ON s.id=c.submission_id WHERE c.wa_id<>'' ON CONFLICT(phone) DO UPDATE SET display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE wa_inbox_threads.display_name END").run();
   await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body,created_at) SELECT m.id,c.wa_id,m.direction,m.message_type,m.message_id,m.body,m.created_at FROM wa_messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.wa_id<>''").run();
   await env.DB.prepare("INSERT INTO wa_inbox_threads(phone,display_name,updated_at) SELECT o.phone,COALESCE(c.name,''),COALESCE(MAX(o.created_at),CURRENT_TIMESTAMP) FROM wa_outbound_log o LEFT JOIN wa_contacts c ON c.phone=o.phone WHERE o.phone<>'' GROUP BY o.phone ON CONFLICT(phone) DO UPDATE SET display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE wa_inbox_threads.display_name END,updated_at=MAX(wa_inbox_threads.updated_at,excluded.updated_at)").run();
-  await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body,created_at) SELECT 'outbound-'||o.id,o.phone,'out',o.message_type,o.meta_message_id,COALESCE(o.body,''),o.created_at FROM wa_outbound_log o WHERE o.phone<>''").run();
+  await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body,status,created_at) SELECT 'outbound-'||o.id,o.phone,'out',o.message_type,o.meta_message_id,COALESCE(o.body,''),CASE WHEN o.status IN ('sent','delivered','read','failed') THEN o.status ELSE 'sent' END,o.created_at FROM wa_outbound_log o WHERE o.phone<>''").run();
   await env.DB.prepare("INSERT INTO wa_inbox_threads(phone,display_name) SELECT phone,COALESCE(name,'') FROM wa_contacts WHERE phone<>'' ON CONFLICT(phone) DO UPDATE SET display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE wa_inbox_threads.display_name END").run().catch(()=>{});
  };
  if(p==="/api/admin/whatsapp/inbox"&&req.method==="GET"){
@@ -822,7 +843,7 @@ export default {async fetch(req,env){
   const conversation=await env.DB.prepare("SELECT phone id,phone wa_id,display_name contact_name,COALESCE(ai_paused,0) ai_paused,'WhatsApp' form_title,'new' state FROM wa_inbox_threads WHERE phone=?").bind(phone).first();
   if(!conversation)return j({error:"Conversation not found"},404);
   await markThreadRead(env,phone);
-  const rows=await env.DB.prepare("SELECT id,direction,message_type,body,created_at,message_id FROM wa_inbox_messages WHERE phone=? ORDER BY created_at ASC,id ASC").bind(phone).all();
+  const rows=await env.DB.prepare("SELECT id,direction,message_type,body,created_at,message_id,status FROM wa_inbox_messages WHERE phone=? ORDER BY created_at ASC,id ASC").bind(phone).all();
   return j({conversation,messages:rows.results||[]});
  }
  if(inboxMatch&&req.method==="POST"){
@@ -874,10 +895,12 @@ export default {async fetch(req,env){
   try{await env.DB.prepare("ALTER TABLE wa_automations ADD COLUMN workflow_json TEXT DEFAULT '[]'").run()}catch{}
   const action=["catalog","text","menu","handover","workflow"].includes(b.action)?b.action:"text";
   const responseText=String(b.response_text||"").trim().slice(0,4096),enabled=b.enabled===false?0:1,priority=Math.min(1000,Math.max(0,Number(b.priority)||0));
-  const workflow=Array.isArray(b.workflow)?b.workflow.slice(0,20).map(n=>({id:String(n.id||uid()).slice(0,80),type:["message","flow","catalog","handover"].includes(n.type)?n.type:"message",text:String(n.text||"").slice(0,n.type==="flow"?1024:4096),flow_id:String(n.flow_id||"").slice(0,128),screen_id:String(n.screen_id||"ORDER_DETAILS").slice(0,60)})):[];
+  const workflow=Array.isArray(b.workflow)?b.workflow.slice(0,20).map(n=>({id:String(n.id||uid()).slice(0,80),type:["message","flow","catalog","handover","condition","buttons"].includes(n.type)?n.type:"message",text:String(n.text||"").slice(0,n.type==="flow"||n.type==="buttons"?1024:4096),flow_id:String(n.flow_id||"").slice(0,128),screen_id:String(n.screen_id||"ORDER_DETAILS").slice(0,60),condition_operator:["contains","equals","not_contains"].includes(n.condition_operator)?n.condition_operator:"contains",condition_value:String(n.condition_value||"").slice(0,200),yes_text:String(n.yes_text||"").slice(0,4096),no_text:String(n.no_text||"").slice(0,4096),button_labels:String(n.button_labels||"").slice(0,200)})):[];
   if(!name||!keywords.length)return j({error:"Enter a rule name and at least one keyword."},400);
   if(action==="workflow"&&!workflow.length)return j({error:"Add at least one workflow step."},400);
   if(workflow.some(n=>n.type==="flow"&&!n.flow_id))return j({error:"Choose a published Flow for every Flow step."},400);
+  if(workflow.some(n=>n.type==="condition"&&!n.condition_value.trim()))return j({error:"Enter match text for every condition block."},400);
+  if(workflow.some(n=>n.type==="buttons"&&!n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).length))return j({error:"Add at least one quick-reply button."},400);
   await env.DB.prepare("INSERT INTO wa_automations(id,name,keywords_json,match_type,action,response_text,enabled,priority,workflow_json) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,keywords_json=excluded.keywords_json,match_type=excluded.match_type,action=excluded.action,response_text=excluded.response_text,enabled=excluded.enabled,priority=excluded.priority,workflow_json=excluded.workflow_json,updated_at=datetime('now')").bind(id,name,JSON.stringify(keywords),matchType,action,responseText,enabled,priority,JSON.stringify(workflow)).run();
   return j({ok:true,id});
  }
