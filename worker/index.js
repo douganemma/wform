@@ -154,6 +154,53 @@ async function wa(req,env){
   const threadAIState=await env.DB.prepare("SELECT COALESCE(ai_paused,0) ai_paused FROM wa_inbox_threads WHERE phone=?").bind(phone).first().catch(()=>null);
   const aiPaused=Number(threadAIState?.ai_paused||0)===1;
   const humanHandover=/^(human|agent|real person|speak to (a )?person|talk to (a )?human|customer service)$/i.test(text);
+  // Keyword automations run before AI so explicit shop/help rules always win.
+  if(m.type==="text"&&text&&!isActiveForm&&!explicitFormCommand&&!humanHandover){
+   try{
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_automations(id TEXT PRIMARY KEY,name TEXT NOT NULL,keywords_json TEXT NOT NULL,match_type TEXT NOT NULL DEFAULT 'exact',action TEXT NOT NULL,response_text TEXT DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,priority INTEGER NOT NULL DEFAULT 10,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+    const rules=(await env.DB.prepare("SELECT * FROM wa_automations WHERE enabled=1 ORDER BY priority DESC,created_at ASC").all()).results||[];
+    const normalized=text.toLowerCase().replace(/\\s+/g," ").trim();
+    const matched=rules.find(rule=>(dec(rule.keywords_json)||[]).some(keyword=>{
+     const key=String(keyword||"").toLowerCase().trim();if(!key)return false;
+     return rule.match_type==="contains"?normalized.includes(key):normalized===key;
+    }));
+    if(matched){
+     let payload=null,logText="",kind="text";
+     if(matched.action==="catalog"){
+      const catalogId=String(env.META_CATALOG_ID||"607437655172327"),graphVersion=String(env.WA_GRAPH_VERSION||"v27.0");
+      let items=[],next="https://graph.facebook.com/"+graphVersion+"/"+encodeURIComponent(catalogId)+"/products?fields=retailer_id,name,availability&limit=100";
+      for(let page=0;next&&page<5&&items.length<30;page++){
+       const response=await fetch(next,{headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN}});
+       const data=await response.json();if(!response.ok)throw Error(data.error?.message||"Meta catalogue could not be loaded");
+       items.push(...(data.data||[]));next=data.paging?.next||"";
+      }
+      const available=items.filter(x=>x.retailer_id&&String(x.availability||"in stock").toLowerCase()!=="out of stock").slice(0,30);
+      if(available.length){
+       const body=String(matched.response_text||"Here are our available products. Tap an item to view it and add it to your WhatsApp cart.").slice(0,1024);
+       payload={type:"interactive",interactive:{type:"product_list",header:{type:"text",text:"Our product catalogue"},body:{text:body},action:{catalog_id:catalogId,sections:[{title:"Available products",product_items:available.map(x=>({product_retailer_id:String(x.retailer_id)}))}]}}};
+       logText="SHOP catalogue: "+available.length+" products sent.";
+      }else{
+       const body="Browse our full WhatsApp catalogue here: https://wa.me/c/233530471054";
+       payload={type:"text",text:{body}};logText=body;
+      }
+      kind="interactive";
+     }else if(matched.action==="menu"){
+      const body=String(matched.response_text||"How can we help you?").slice(0,1024);
+      payload={type:"interactive",interactive:{type:"button",body:{text:body},action:{buttons:[{type:"reply",reply:{id:"auto_shop",title:"Shop products"}},{type:"reply",reply:{id:"auto_order",title:"Place an order"}},{type:"reply",reply:{id:"auto_human",title:"Talk to us"}}]}}};
+      logText=body;kind="interactive";
+     }else{
+      const body=String(matched.response_text||"Thank you for your message. Our team will assist you shortly.").slice(0,4096);
+      payload={type:"text",text:{body}};logText=body;
+      if(matched.action==="handover")await env.DB.prepare("UPDATE wa_inbox_threads SET ai_paused=1,updated_at=datetime('now') WHERE phone=?").bind(phone).run();
+     }
+     const sent=await send(env,phone,payload),outboundId=sent?.messages?.[0]?.id||null;
+     await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out',?,?,?)").bind(uid(),phone,kind,outboundId,logText).run();
+     await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,?,?,?,?)").bind(uid(),phone,kind,logText,outboundId).run();
+     await env.DB.prepare("UPDATE wa_inbox_threads SET updated_at=datetime('now') WHERE phone=?").bind(phone).run();
+     continue;
+    }
+   }catch(error){console.error("WFORM_AUTOMATION_ERROR",JSON.stringify({error:String(error?.message||error).slice(0,240),phone:String(phone).slice(-4)}))}
+  }
   if(aiEnabled&&!aiPaused&&!humanHandover&&!/^(stop|unsubscribe)$/i.test(text)&&!explicitFormCommand&&!isActiveForm&&m.type==="text"&&text&&env.AI){
    try{
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_ai_usage(id TEXT PRIMARY KEY,phone TEXT NOT NULL,model TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
@@ -751,6 +798,41 @@ export default {async fetch(req,env){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_quick_replies(id TEXT PRIMARY KEY,title TEXT NOT NULL,body TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_template_drafts(id TEXT PRIMARY KEY,name TEXT NOT NULL,category TEXT NOT NULL,language TEXT NOT NULL,components_json TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+ }
+ if(p==="/api/admin/whatsapp/automations"&&req.method==="GET"){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_automations(id TEXT PRIMARY KEY,name TEXT NOT NULL,keywords_json TEXT NOT NULL,match_type TEXT NOT NULL DEFAULT 'exact',action TEXT NOT NULL,response_text TEXT DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,priority INTEGER NOT NULL DEFAULT 10,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  const defaults=[
+   ["default-shop-catalog","Shop catalogue",JSON.stringify(["shop","catalog","catalogue","products","all products","show products"]),"exact","catalog","Here are our available products. Tap a product to view details and add it to your WhatsApp cart.",1,100],
+   ["default-help-menu","Help menu",JSON.stringify(["help","menu"]),"exact","menu","Welcome! Choose how we can help you today.",1,50]
+  ];
+  for(const row of defaults)await env.DB.prepare("INSERT OR IGNORE INTO wa_automations(id,name,keywords_json,match_type,action,response_text,enabled,priority) VALUES(?,?,?,?,?,?,?,?)").bind(...row).run();
+  const rows=(await env.DB.prepare("SELECT * FROM wa_automations ORDER BY priority DESC,created_at ASC").all()).results||[];
+  return j(rows.map(x=>({...x,keywords:dec(x.keywords_json)||[],enabled:!!x.enabled})));
+ }
+ if(p==="/api/admin/whatsapp/automations"&&req.method==="POST"){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_automations(id TEXT PRIMARY KEY,name TEXT NOT NULL,keywords_json TEXT NOT NULL,match_type TEXT NOT NULL DEFAULT 'exact',action TEXT NOT NULL,response_text TEXT DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,priority INTEGER NOT NULL DEFAULT 10,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  const b=await req.json(),id=String(b.id||uid()),name=String(b.name||"").trim().slice(0,100);
+  const keywords=[...new Set((Array.isArray(b.keywords)?b.keywords:String(b.keywords||"").split(",")).map(x=>String(x).trim().toLowerCase()).filter(Boolean))].slice(0,30);
+  const matchType=["exact","contains"].includes(b.match_type)?b.match_type:"exact";
+  const action=["catalog","text","menu","handover"].includes(b.action)?b.action:"text";
+  const responseText=String(b.response_text||"").trim().slice(0,4096),enabled=b.enabled===false?0:1,priority=Math.min(1000,Math.max(0,Number(b.priority)||0));
+  if(!name||!keywords.length)return j({error:"Enter a rule name and at least one keyword."},400);
+  await env.DB.prepare("INSERT INTO wa_automations(id,name,keywords_json,match_type,action,response_text,enabled,priority) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,keywords_json=excluded.keywords_json,match_type=excluded.match_type,action=excluded.action,response_text=excluded.response_text,enabled=excluded.enabled,priority=excluded.priority,updated_at=datetime('now')").bind(id,name,JSON.stringify(keywords),matchType,action,responseText,enabled,priority).run();
+  return j({ok:true,id});
+ }
+ const automationMatch=p.match(/^\\/api\\/admin\\/whatsapp\\/automations\\/([^/]+)$/);
+ if(automationMatch&&req.method==="PATCH"){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_automations(id TEXT PRIMARY KEY,name TEXT NOT NULL,keywords_json TEXT NOT NULL,match_type TEXT NOT NULL DEFAULT 'exact',action TEXT NOT NULL,response_text TEXT DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,priority INTEGER NOT NULL DEFAULT 10,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  const id=decodeURIComponent(automationMatch[1]),b=await req.json();
+  if(typeof b.enabled!=="boolean")return j({error:"Provide an enabled true/false value."},400);
+  const result=await env.DB.prepare("UPDATE wa_automations SET enabled=?,updated_at=datetime('now') WHERE id=?").bind(b.enabled?1:0,id).run();
+  if(!result.meta.changes)return j({error:"Automation rule not found."},404);
+  return j({ok:true});
+ }
+ if(automationMatch&&req.method==="DELETE"){
+  const id=decodeURIComponent(automationMatch[1]);
+  const result=await env.DB.prepare("DELETE FROM wa_automations WHERE id=?").bind(id).run();
+  return j({ok:true,deleted:!!result.meta.changes});
  }
  if(p==="/api/admin/whatsapp/quick-replies"&&req.method==="GET"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_quick_replies(id TEXT PRIMARY KEY,title TEXT NOT NULL,body TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
