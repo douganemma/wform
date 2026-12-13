@@ -188,6 +188,17 @@ async function wa(req,env){
         if(step.type==="message"){
          const body=String(step.text||"").trim();if(!body)continue;
          payload={type:"text",text:{body:body.slice(0,4096)}};logText=body;
+        }else if(step.type==="condition"){
+         const incoming=String(text||"").toLowerCase().trim(),needle=String(step.condition_value||"").toLowerCase().trim(),operator=step.condition_operator||"contains";
+         const matched=operator==="equals"?incoming===needle:operator==="not_contains"?!incoming.includes(needle):incoming.includes(needle);
+         const body=String(matched?step.yes_text:step.no_text||"").trim();if(!body)continue;
+         payload={type:"text",text:{body:body.slice(0,4096)}};logText=(matched?"YES branch: ":"NO branch: ")+body;
+        }else if(step.type==="buttons"){
+         const labels=String(step.button_labels||"").split(",").map(x=>x.trim()).filter(Boolean).slice(0,3);
+         if(!labels.length)continue;
+         const body=String(step.text||"Choose an option.").trim().slice(0,1024);
+         payload={type:"interactive",interactive:{type:"button",body:{text:body},action:{buttons:labels.map((label,index)=>({type:"reply",reply:{id:"workflow_choice_"+(index+1),title:label.slice(0,20)}}))}}};
+         kind="interactive";logText=body+" ["+labels.join(" / ")+"]";
         }else if(step.type==="flow"){
          const flowId=String(step.flow_id||"");
          if(!flowId||!env.WA_ACCESS_TOKEN||!env.WA_PHONE_NUMBER_ID)continue;
@@ -884,7 +895,7 @@ export default {async fetch(req,env){
   try{await env.DB.prepare("ALTER TABLE wa_automations ADD COLUMN workflow_json TEXT DEFAULT '[]'").run()}catch{}
   const action=["catalog","text","menu","handover","workflow"].includes(b.action)?b.action:"text";
   const responseText=String(b.response_text||"").trim().slice(0,4096),enabled=b.enabled===false?0:1,priority=Math.min(1000,Math.max(0,Number(b.priority)||0));
-  const workflow=Array.isArray(b.workflow)?b.workflow.slice(0,20).map(n=>({id:String(n.id||uid()).slice(0,80),type:["message","flow","catalog","handover"].includes(n.type)?n.type:"message",text:String(n.text||"").slice(0,n.type==="flow"?1024:4096),flow_id:String(n.flow_id||"").slice(0,128),screen_id:String(n.screen_id||"ORDER_DETAILS").slice(0,60)})):[];
+  const workflow=Array.isArray(b.workflow)?b.workflow.slice(0,20).map(n=>({id:String(n.id||uid()).slice(0,80),type:["message","flow","catalog","handover","condition","buttons"].includes(n.type)?n.type:"message",text:String(n.text||"").slice(0,n.type==="flow"||n.type==="buttons"?1024:4096),flow_id:String(n.flow_id||"").slice(0,128),screen_id:String(n.screen_id||"ORDER_DETAILS").slice(0,60),condition_operator:["contains","equals","not_contains"].includes(n.condition_operator)?n.condition_operator:"contains",condition_value:String(n.condition_value||"").slice(0,200),yes_text:String(n.yes_text||"").slice(0,4096),no_text:String(n.no_text||"").slice(0,4096),button_labels:String(n.button_labels||"").slice(0,200)})):[];
   if(!name||!keywords.length)return j({error:"Enter a rule name and at least one keyword."},400);
   if(action==="workflow"&&!workflow.length)return j({error:"Add at least one workflow step."},400);
   if(workflow.some(n=>n.type==="flow"&&!n.flow_id))return j({error:"Choose a published Flow for every Flow step."},400);
