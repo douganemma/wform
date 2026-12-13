@@ -899,6 +899,8 @@ export default {async fetch(req,env){
   if(!name||!keywords.length)return j({error:"Enter a rule name and at least one keyword."},400);
   if(action==="workflow"&&!workflow.length)return j({error:"Add at least one workflow step."},400);
   if(workflow.some(n=>n.type==="flow"&&!n.flow_id))return j({error:"Choose a published Flow for every Flow step."},400);
+  if(workflow.some(n=>n.type==="condition"&&!n.condition_value.trim()))return j({error:"Enter match text for every condition block."},400);
+  if(workflow.some(n=>n.type==="buttons"&&!n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).length))return j({error:"Add at least one quick-reply button."},400);
   await env.DB.prepare("INSERT INTO wa_automations(id,name,keywords_json,match_type,action,response_text,enabled,priority,workflow_json) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,keywords_json=excluded.keywords_json,match_type=excluded.match_type,action=excluded.action,response_text=excluded.response_text,enabled=excluded.enabled,priority=excluded.priority,workflow_json=excluded.workflow_json,updated_at=datetime('now')").bind(id,name,JSON.stringify(keywords),matchType,action,responseText,enabled,priority,JSON.stringify(workflow)).run();
   return j({ok:true,id});
  }
