@@ -58,6 +58,7 @@ async function wa(req,env){
  if(!messageValues.length)return new Response("EVENT_RECEIVED");
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_messages(id TEXT PRIMARY KEY,phone TEXT NOT NULL,direction TEXT NOT NULL,message_type TEXT DEFAULT 'text',message_id TEXT UNIQUE,body TEXT DEFAULT '',status TEXT DEFAULT 'sent',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_automation_waits(phone TEXT PRIMARY KEY,branches_json TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_automation_runs(phone TEXT PRIMARY KEY,automation_id TEXT NOT NULL,node_id TEXT NOT NULL,context_json TEXT NOT NULL DEFAULT '{}',waiting_type TEXT NOT NULL DEFAULT 'reply',expires_at TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
  try{await env.DB.prepare("ALTER TABLE wa_inbox_messages ADD COLUMN status TEXT DEFAULT 'sent'").run()}catch{}
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_delivery_events(id TEXT PRIMARY KEY,message_id TEXT NOT NULL,status TEXT NOT NULL,recipient_id TEXT,event_timestamp TEXT,error_json TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
@@ -86,6 +87,55 @@ async function wa(req,env){
   const profileName=value.contacts?.find(x=>x.wa_id===phone)?.profile?.name||"";
   await env.DB.prepare("INSERT INTO wa_inbox_threads(phone,display_name) VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE wa_inbox_threads.display_name END,updated_at=datetime('now')").bind(phone,profileName).run();
   const inbound=await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body,created_at) VALUES(?,?,'in',?,?,?,COALESCE(datetime(?,'unixepoch'),CURRENT_TIMESTAMP))").bind(uid(),phone,m.type||"text",messageId||null,text,m.timestamp||null).run();
+  const runGraph=async(automationId,graph,startId,incomingText,initialContext={})=>{
+   if(!graph||!Array.isArray(graph.nodes))return false;
+   const byId=new Map(graph.nodes.map(n=>[n.id,n]));let current=startId,context={...initialContext},steps=0;
+   while(current&&steps++<60){
+    const n=byId.get(current);if(!n)break;const d=n.data||{},out=n.outputs||{};let payload=null,body="",kind="text",next=out.next||"";
+    if(n.type==="message"){body=String(d.text||"").slice(0,4096);if(body)payload={type:"text",text:{body}};}
+    else if(n.type==="media"){const url=String(d.media_url||"").trim(),mt=["image","video","document"].includes(d.media_type)?d.media_type:"image";if(url){payload={type:mt,[mt]:{link:url,...(d.text?{caption:String(d.text).slice(0,1024)}:{})}};body=String(d.text||url);kind=mt;}}
+    else if(n.type==="template"){if(d.template_name){payload={type:"template",template:{name:String(d.template_name),language:{code:String(d.language||"en_US")}}};body="Template: "+d.template_name;kind="template";}}
+    else if(n.type==="catalog"){body="Browse our WhatsApp product catalogue: https://wa.me/c/233530471054";payload={type:"text",text:{body}};}
+    else if(n.type==="handover"){await env.DB.prepare("UPDATE wa_inbox_threads SET ai_paused=1,updated_at=datetime('now') WHERE phone=?").bind(phone).run();body=String(d.text||"A team member will assist you shortly.");payload={type:"text",text:{body}};}
+    else if(n.type==="tag"){const tag=String(d.tag||"").trim();if(tag){await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_contacts(id TEXT PRIMARY KEY,phone TEXT NOT NULL UNIQUE,name TEXT DEFAULT '',labels TEXT DEFAULT '',notes TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();await env.DB.prepare("INSERT OR IGNORE INTO wa_contacts(id,phone,name,labels) VALUES(?,?,?,'')").bind(uid(),phone,"").run();const contact=await env.DB.prepare("SELECT labels FROM wa_contacts WHERE phone=?").bind(phone).first();const labels=[...new Set(String(contact?.labels||"").split(",").map(x=>x.trim()).filter(Boolean).concat(tag))].join(", ");await env.DB.prepare("UPDATE wa_contacts SET labels=?,updated_at=datetime('now') WHERE phone=?").bind(labels,phone).run();} }
+    else if(n.type==="condition"){const v=String(incomingText||"").toLowerCase().trim(),needle=String(d.value||"").toLowerCase().trim(),op=d.condition||"contains",yes=op==="equals"?v===needle:op==="not_contains"?!v.includes(needle):v.includes(needle);next=out[yes?"yes":"no"]||"";current=next;continue;}
+    else if(n.type==="buttons"||n.type==="menu"){
+     const labels=(Array.isArray(d.labels)?d.labels:[]).map(x=>String(x).trim()).filter(Boolean).slice(0,n.type==="menu"?10:3);if(!labels.length)break;
+     const choices=labels.map((label,i)=>({id:"vas_"+automationId.slice(0,10)+"_"+n.id.slice(-8)+"_"+(i+1),title:label.slice(0,n.type==="menu"?24:20)}));
+     const body=String(d.text||"Choose an option.").slice(0,1024);
+     payload=n.type==="menu"?{type:"interactive",interactive:{type:"list",body:{text:body},action:{button:"Choose",sections:[{title:"Options",rows:choices}]}}}:{type:"interactive",interactive:{type:"button",body:{text:body},action:{buttons:choices.map(c=>({type:"reply",reply:{id:c.id,title:c.title}}))}}};
+     const branchMap={__graph:true,automation_id:automationId,node_id:n.id,outputs:out,choices:Object.fromEntries(choices.map((c,i)=>[c.id,{target:out["choice_"+(i+1)]||"",label:labels[i]}]))};
+     await env.DB.prepare("INSERT INTO wa_automation_waits(phone,branches_json,created_at) VALUES(?,?,datetime('now')) ON CONFLICT(phone) DO UPDATE SET branches_json=excluded.branches_json,created_at=datetime('now')").bind(phone,JSON.stringify(branchMap)).run();
+     await env.DB.prepare("DELETE FROM wa_automation_runs WHERE phone=?").bind(phone).run();
+     kind=n.type==="menu"?"interactive_list":"interactive";body=body+" ["+labels.join(" / ")+"]";
+     const sent=await send(env,phone,payload),mid=sent?.messages?.[0]?.id||null;
+     await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out',?,?,?)").bind(uid(),phone,kind,mid,body).run();
+     await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,?,?,?,?)").bind(uid(),phone,kind,body,mid).run();return true;
+    }
+    else if(n.type==="wait"||n.type==="collect"){
+     body=String(d.text||(n.type==="collect"?"Please enter your answer.":"Please reply to continue."));if(body){const sent=await send(env,phone,{type:"text",text:{body}}),mid=sent?.messages?.[0]?.id||null;await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out','text',?,?)").bind(uid(),phone,mid,body).run();await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,?,?,?,?)").bind(uid(),phone,"text",body,mid).run();}
+     await env.DB.prepare("INSERT INTO wa_automation_runs(phone,automation_id,node_id,context_json,waiting_type,expires_at,updated_at) VALUES(?,?,?,?,?,?,datetime('now')) ON CONFLICT(phone) DO UPDATE SET automation_id=excluded.automation_id,node_id=excluded.node_id,context_json=excluded.context_json,waiting_type=excluded.waiting_type,expires_at=excluded.expires_at,updated_at=datetime('now')").bind(phone,automationId,n.id,JSON.stringify(context),n.type, new Date(Date.now()+Math.max(60,Number(d.seconds)||3600)*1000).toISOString()).run();return true;
+    }
+    else if(n.type==="flow"){
+     const flowId=String(d.flow_id||"");if(!flowId)break;const check=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+encodeURIComponent(flowId)+"?fields=id,name,status",{headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN}});const flow=await check.json();if(!check.ok||flow.status!=="PUBLISHED")throw Error("Selected WhatsApp Flow is not published");const token=uid(),screen=String(d.screen_id||"ORDER_DETAILS"),params={screen};if(screen==="ORDER_DETAILS"){const products=(await env.DB.prepare("SELECT id,name,price,currency FROM products WHERE status='published' AND availability<>'out of stock' ORDER BY name COLLATE NOCASE LIMIT 100").all()).results||[];if(products.length)params.data={phone,flow_id:flowId,flow_token:token,products:products.map(x=>({id:String(x.id),title:String(x.name).slice(0,30),description:(String(x.currency||"GHS").toUpperCase()+" "+Number(x.price).toFixed(2)).slice(0,80)}))};}
+     payload={type:"interactive",interactive:{type:"flow",body:{text:String(d.text||"Complete this form to continue.").slice(0,1024)},action:{name:"flow",parameters:{flow_message_version:"3",flow_token:token,flow_id:flowId,flow_cta:"Continue",flow_action:"navigate",flow_action_payload:params}}}};body=String(d.text||"WhatsApp Flow");kind="interactive_flow";
+    }
+    else if(n.type==="delay"){await env.DB.prepare("INSERT INTO wa_automation_runs(phone,automation_id,node_id,context_json,waiting_type,expires_at,updated_at) VALUES(?,?,?,?,?,?,datetime('now')) ON CONFLICT(phone) DO UPDATE SET automation_id=excluded.automation_id,node_id=excluded.node_id,context_json=excluded.context_json,waiting_type=excluded.waiting_type,expires_at=excluded.expires_at,updated_at=datetime('now')").bind(phone,automationId,n.id,JSON.stringify(context),"delay",new Date(Date.now()+Math.max(1,Number(d.seconds)||5)*1000).toISOString()).run();return true;}
+    else if(n.type==="end"){await env.DB.prepare("DELETE FROM wa_automation_runs WHERE phone=?").bind(phone).run();await env.DB.prepare("DELETE FROM wa_automation_waits WHERE phone=?").bind(phone).run();return true;}
+    if(payload){const sent=await send(env,phone,payload),mid=sent?.messages?.[0]?.id||null;await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out',?,?,?)").bind(uid(),phone,kind,mid,body).run();await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,?,?,?,?)").bind(uid(),phone,kind,body,mid).run();}
+    current=next;
+   }
+   await env.DB.prepare("DELETE FROM wa_automation_runs WHERE phone=?").bind(phone).run();return true;
+  };
+  // Resume an interactive menu/button path before matching new trigger keywords.
+  if(m.type==="interactive"&&interactive?.id){
+   const waiting=await env.DB.prepare("SELECT branches_json FROM wa_automation_waits WHERE phone=? AND created_at>=datetime('now','-1 day')").bind(phone).first().catch(()=>null),saved=dec(waiting?.branches_json)||{};
+   if(saved.__graph){const choice=saved.choices?.[interactive.id];await env.DB.prepare("DELETE FROM wa_automation_waits WHERE phone=?").bind(phone).run();if(choice?.target){const row=await env.DB.prepare("SELECT workflow_json FROM wa_automations WHERE id=?").bind(saved.automation_id).first();const graph=dec(row?.workflow_json);if(graph?.nodes)await runGraph(saved.automation_id,graph,choice.target,choice.label||interactive.title||"");}await env.DB.prepare("UPDATE wa_inbox_threads SET updated_at=datetime('now') WHERE phone=?").bind(phone).run();continue;}
+   const branchText=String(saved[interactive.id]||"").trim();if(waiting&&Object.prototype.hasOwnProperty.call(saved,interactive.id)){await env.DB.prepare("DELETE FROM wa_automation_waits WHERE phone=?").bind(phone).run();if(branchText){const sent=await send(env,phone,{type:"text",text:{body:branchText.slice(0,4096)}});await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,?,?,?,?)").bind(uid(),phone,"text",branchText,sent?.messages?.[0]?.id||null).run();}continue;}
+  }
+  // Resume a text wait/collect/delay when the customer sends their next message.
+  if(m.type==="text"&&text){const waitingRun=await env.DB.prepare("SELECT * FROM wa_automation_runs WHERE phone=?").bind(phone).first().catch(()=>null);if(waitingRun){const expired=waitingRun.expires_at&&new Date(waitingRun.expires_at).getTime()<Date.now();if(waitingRun.waiting_type==="delay"&&!expired){}else{const row=await env.DB.prepare("SELECT workflow_json FROM wa_automations WHERE id=?").bind(waitingRun.automation_id).first();const graph=dec(row?.workflow_json),nodeNow=graph?.nodes?.find(x=>x.id===waitingRun.node_id),context=dec(waitingRun.context_json)||{};if(graph?.nodes&&nodeNow){if(waitingRun.waiting_type==="collect"&&!expired)context[nodeNow.data?.field||"customer_answer"]=text;const target=expired?(waitingRun.waiting_type==="delay"?(nodeNow.outputs?.next||""):(nodeNow.outputs?.timeout||"")):(nodeNow.outputs?.reply||nodeNow.outputs?.next||"");await env.DB.prepare("DELETE FROM wa_automation_runs WHERE phone=?").bind(phone).run();if(target)await runGraph(waitingRun.automation_id,graph,target,expired?"":text,context);await env.DB.prepare("UPDATE wa_inbox_threads SET updated_at=datetime('now') WHERE phone=?").bind(phone).run();if(target||!expired)continue;}}}}
+
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS whatsapp_orders(id TEXT PRIMARY KEY,product_id TEXT NOT NULL,product_name TEXT NOT NULL,customer_phone TEXT NOT NULL,customer_name TEXT DEFAULT '',quantity INTEGER NOT NULL DEFAULT 1,unit_price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',status TEXT NOT NULL DEFAULT 'new',whatsapp_message_id TEXT UNIQUE,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   const orderMatch=text.match(/WFORM_ORDER:([a-f0-9-]{20,50})/i);
   const requestedItems=[...nativeOrderItems.map(item=>({productId:String(item.product_retailer_id||""),quantity:Math.min(100,Math.max(1,Number(item.quantity)||1)),keySuffix:String(item.product_retailer_id||"")})),...(orderMatch?[{productId:orderMatch[1],quantity:1,keySuffix:orderMatch[1]}]:[])];
@@ -176,7 +226,7 @@ async function wa(req,env){
   const aiPaused=Number(threadAIState?.ai_paused||0)===1;
   const humanHandover=/^(human|agent|real person|speak to (a )?person|talk to (a )?human|customer service)$/i.test(text);
   // Keyword automations run before AI so explicit shop/help rules always win.
-  if(m.type==="text"&&text&&!isActiveForm&&!explicitFormCommand&&!humanHandover){
+  if(text&&!isActiveForm&&!explicitFormCommand&&!humanHandover){
    try{
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_automations(id TEXT PRIMARY KEY,name TEXT NOT NULL,keywords_json TEXT NOT NULL,match_type TEXT NOT NULL DEFAULT 'exact',action TEXT NOT NULL,response_text TEXT DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,priority INTEGER NOT NULL DEFAULT 10,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
     try{await env.DB.prepare("ALTER TABLE wa_automations ADD COLUMN workflow_json TEXT DEFAULT '[]'").run()}catch{}
@@ -188,13 +238,18 @@ async function wa(req,env){
     for(const row of defaults)await env.DB.prepare("INSERT OR IGNORE INTO wa_automations(id,name,keywords_json,match_type,action,response_text,enabled,priority) VALUES(?,?,?,?,?,?,?,?)").bind(...row).run();
     const rules=(await env.DB.prepare("SELECT * FROM wa_automations WHERE enabled=1 ORDER BY priority DESC,created_at ASC").all()).results||[];
     const normalized=text.toLowerCase().replace(/\s+/g," ").trim();
-    const matched=rules.find(rule=>(dec(rule.keywords_json)||[]).some(keyword=>{
-     const key=String(keyword||"").toLowerCase().trim();if(!key)return false;
-     return rule.match_type==="contains"?normalized.includes(key):normalized===key;
-    }));
+    const matched=rules.find(rule=>{
+     const savedGraph=dec(rule.workflow_json)||[];
+     if(!Array.isArray(savedGraph)&&savedGraph.triggerType==="any_message")return true;
+     return (dec(rule.keywords_json)||[]).some(keyword=>{
+      const key=String(keyword||"").toLowerCase().trim();if(!key)return false;
+      return rule.match_type==="contains"?normalized.includes(key):normalized===key;
+     });
+    });
     if(matched){
      if(matched.action==="workflow"){
       const steps=dec(matched.workflow_json)||[];
+      if(steps&&!Array.isArray(steps)&&Array.isArray(steps.nodes)){await runGraph(matched.id,steps,steps.startNodeId,text,{});await env.DB.prepare("UPDATE wa_inbox_threads SET updated_at=datetime('now') WHERE phone=?").bind(phone).run();continue;}
       for(const step of steps){
        try{
         let payload=null,kind="text",logText="";
@@ -916,15 +971,18 @@ export default {async fetch(req,env){
   try{await env.DB.prepare("ALTER TABLE wa_automations ADD COLUMN workflow_json TEXT DEFAULT '[]'").run()}catch{}
   const action=["catalog","text","menu","handover","workflow"].includes(b.action)?b.action:"text";
   const responseText=String(b.response_text||"").trim().slice(0,4096),enabled=b.enabled===false?0:1,priority=Math.min(1000,Math.max(0,Number(b.priority)||0));
-  const workflow=Array.isArray(b.workflow)?b.workflow.slice(0,20).map(n=>({id:String(n.id||uid()).slice(0,80),type:["message","flow","catalog","handover","condition","buttons","menu"].includes(n.type)?n.type:"message",text:String(n.text||"").slice(0,n.type==="flow"||n.type==="buttons"||n.type==="menu"?1024:4096),flow_id:String(n.flow_id||"").slice(0,128),screen_id:String(n.screen_id||"ORDER_DETAILS").slice(0,60),condition_operator:["contains","equals","not_contains"].includes(n.condition_operator)?n.condition_operator:"contains",condition_value:String(n.condition_value||"").slice(0,200),yes_text:String(n.yes_text||"").slice(0,4096),no_text:String(n.no_text||"").slice(0,4096),button_labels:String(n.button_labels||"").slice(0,250),branch_replies:Object.fromEntries(Object.entries(n.branch_replies&&typeof n.branch_replies==="object"?n.branch_replies:{}).slice(0,10).map(([key,value])=>[String(key).slice(0,24),String(value||"").slice(0,4096)]))})):[];
-  if(!name||!keywords.length)return j({error:"Enter a rule name and at least one keyword."},400);
-  if(action==="workflow"&&!workflow.length)return j({error:"Add at least one workflow step."},400);
-  if(workflow.some(n=>n.type==="flow"&&!n.flow_id))return j({error:"Choose a published Flow for every Flow step."},400);
-  if(workflow.some(n=>n.type==="condition"&&!n.condition_value.trim()))return j({error:"Enter match text for every condition block."},400);
-  if(workflow.some(n=>["buttons","menu"].includes(n.type)&&!n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).length))return j({error:"Add at least one option to every button or menu block."},400);
-  if(workflow.some(n=>n.type==="buttons"&&n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).length>3))return j({error:"Quick-reply buttons support up to three options."},400);
-  if(workflow.some(n=>n.type==="menu"&&n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).length>10))return j({error:"List menus support up to ten options."},400);
-  if(workflow.some(n=>["buttons","menu"].includes(n.type)&&n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).some(label=>!String(n.branch_replies[label]||"").trim())))return j({error:"Add a separate branch reply for every option."},400);
+  const allowedNodeTypes=["message","media","template","flow","catalog","handover","condition","buttons","menu","wait","collect","tag","delay","end"];
+  const workflow=Array.isArray(b.workflow)?b.workflow.slice(0,20).map(n=>({id:String(n.id||uid()).slice(0,80),type:["message","flow","catalog","handover","condition","buttons","menu"].includes(n.type)?n.type:"message",text:String(n.text||"").slice(0,4096),flow_id:String(n.flow_id||"").slice(0,128),screen_id:String(n.screen_id||"ORDER_DETAILS").slice(0,60),condition_operator:["contains","equals","not_contains"].includes(n.condition_operator)?n.condition_operator:"contains",condition_value:String(n.condition_value||"").slice(0,200),yes_text:String(n.yes_text||"").slice(0,4096),no_text:String(n.no_text||"").slice(0,4096),button_labels:String(n.button_labels||"").slice(0,250),branch_replies:Object.fromEntries(Object.entries(n.branch_replies&&typeof n.branch_replies==="object"?n.branch_replies:{}).slice(0,10).map(([key,value])=>[String(key).slice(0,24),String(value||"").slice(0,4096)]))})):b.workflow&&typeof b.workflow==="object"&&Array.isArray(b.workflow.nodes)?{version:2,triggerType:["keyword","any_message"].includes(b.workflow.triggerType)?b.workflow.triggerType:"keyword",startNodeId:String(b.workflow.startNodeId||"").slice(0,80),nodes:b.workflow.nodes.slice(0,100).map(n=>({id:String(n.id||uid()).slice(0,80),type:allowedNodeTypes.includes(n.type)?n.type:"message",data:n.data&&typeof n.data==="object"?n.data:{},outputs:n.outputs&&typeof n.outputs==="object"?Object.fromEntries(Object.entries(n.outputs).slice(0,12).map(([k,v])=>[String(k).slice(0,40),String(v||"").slice(0,80)])):{}}))}:[];
+  if(!name||(!keywords.length&&!(workflow&&!Array.isArray(workflow)&&workflow.triggerType==="any_message")))return j({error:"Enter a rule name and trigger keywords, or choose Any incoming message."},400);
+  if(action==="workflow"&&(Array.isArray(workflow)?!workflow.length:!workflow.nodes?.length))return j({error:"Add at least one workflow step."},400);
+  if(!Array.isArray(workflow)&&(!workflow.nodes.some(n=>n.id===workflow.startNodeId)||workflow.nodes.length>100))return j({error:"Choose a valid start node and keep the workflow under 100 nodes."},400);
+  if(!Array.isArray(workflow)){const nodeIds=new Set(workflow.nodes.map(n=>n.id));if(workflow.nodes.some(n=>Object.values(n.outputs||{}).some(target=>target&&!nodeIds.has(target))))return j({error:"A connection points to a missing node."},400);}
+  if(Array.isArray(workflow)&&workflow.some(n=>n.type==="flow"&&!n.flow_id))return j({error:"Choose a published Flow for every Flow step."},400);
+  if(Array.isArray(workflow)&&workflow.some(n=>n.type==="condition"&&!n.condition_value.trim()))return j({error:"Enter match text for every condition block."},400);
+  if(Array.isArray(workflow)&&workflow.some(n=>["buttons","menu"].includes(n.type)&&!n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).length))return j({error:"Add at least one option to every button or menu block."},400);
+  if(Array.isArray(workflow)&&workflow.some(n=>n.type==="buttons"&&n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).length>3))return j({error:"Quick-reply buttons support up to three options."},400);
+  if(Array.isArray(workflow)&&workflow.some(n=>n.type==="menu"&&n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).length>10))return j({error:"List menus support up to ten options."},400);
+  if(Array.isArray(workflow)&&workflow.some(n=>["buttons","menu"].includes(n.type)&&n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).some(label=>!String(n.branch_replies[label]||"").trim())))return j({error:"Add a separate branch reply for every option."},400);
   await env.DB.prepare("INSERT INTO wa_automations(id,name,keywords_json,match_type,action,response_text,enabled,priority,workflow_json) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,keywords_json=excluded.keywords_json,match_type=excluded.match_type,action=excluded.action,response_text=excluded.response_text,enabled=excluded.enabled,priority=excluded.priority,workflow_json=excluded.workflow_json,updated_at=datetime('now')").bind(id,name,JSON.stringify(keywords),matchType,action,responseText,enabled,priority,JSON.stringify(workflow)).run();
   return j({ok:true,id});
  }
