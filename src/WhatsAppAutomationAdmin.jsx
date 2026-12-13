@@ -36,12 +36,12 @@ export default function WhatsAppAutomationAdmin({api,notify}){
  const active=graph.nodes.find(n=>n.id===selected);
  const load=async()=>{L(true);try{const [a,b]=await Promise.all([api("/api/admin/whatsapp/automations"),api("/api/admin/whatsapp/flows")]);R(Array.isArray(a)?a:[]);F(Array.isArray(b)?b.filter(x=>x.status==="PUBLISHED"):[])}catch(e){notify("Could not load: "+e.message)}finally{L(false)}};
  useEffect(()=>{load()},[]);
- const add=t=>{const n=node(t);G(g=>{const ns=[...g.nodes,n],last=g.nodes[g.nodes.length-1];if(last&&!["end","menu","buttons","condition"].includes(last.type))last.outputs={...last.outputs,next:n.id};return {...g,nodes:ns,startNodeId:g.startNodeId||n.id}});S(n.id)};
+ const add=t=>{const n=node(t);G(g=>{const lastIndex=g.nodes.length-1,last=g.nodes[lastIndex],nodes=last&&!["end","menu","buttons","condition"].includes(last.type)?g.nodes.map((x,i)=>i===lastIndex?{...x,outputs:{...x.outputs,next:n.id}}:x):g.nodes;return {...g,nodes:[...nodes,n],startNodeId:g.startNodeId||n.id}});S(n.id)};
  const patch=(id,p)=>G(g=>({...g,nodes:g.nodes.map(n=>n.id===id?{...n,...p}:n)}));
  const data=(id,p)=>G(g=>({...g,nodes:g.nodes.map(n=>n.id===id?{...n,data:{...n.data,...p}}:n)}));
  const link=(id,k,v)=>G(g=>({...g,nodes:g.nodes.map(n=>n.id===id?{...n,outputs:{...n.outputs,[k]:v}}:n)}));
  const reset=()=>{D({name:"",keywords:"",match_type:"exact",enabled:true,priority:10});G(starter());S("");E("")};
- const edit=r=>{D({...r,keywords:(r.keywords||[]).join(", ")});G(graphOf(r));E(r.id);S(graphOf(r).startNodeId)};
+ const edit=r=>{const g=graphOf(r);D({...r,keywords:(r.keywords||[]).join(", ")});G(g);E(r.id);S(g.startNodeId)};
  const save=async e=>{e.preventDefault();if(!draft.name.trim()||(graph.triggerType!=="any_message"&&!draft.keywords.trim())||!graph.nodes.length){notify("Enter a name, configure the trigger and add nodes.");return}const ids=new Set(graph.nodes.map(n=>n.id));for(const n of graph.nodes){if(n.type==="flow"&&!n.data.flow_id){notify("Choose a published Flow.");return}if(["menu","buttons"].includes(n.type)&&(!n.data.labels.length||n.data.labels.length>(n.type==="menu"?10:3))){notify("Check the number of menu/button options.");return}if(Object.values(n.outputs||{}).some(x=>x&&!ids.has(x))){notify("A connection points to a missing node.");return}}
  V(true);try{await api("/api/admin/whatsapp/automations",{method:"POST",body:JSON.stringify({...draft,id:editing||undefined,keywords:draft.keywords.split(",").map(x=>x.trim()).filter(Boolean),action:"workflow",workflow:graph})});notify("Automation graph saved.");reset();await load()}catch(e){notify("Save failed: "+e.message)}finally{V(false)}};
  const remove=async id=>{if(!window.confirm("Delete this automation?"))return;try{await api("/api/admin/whatsapp/automations/"+encodeURIComponent(id),{method:"DELETE"});await load();if(editing===id)reset()}catch(e){notify(e.message)}};
