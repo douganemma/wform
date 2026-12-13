@@ -164,7 +164,7 @@ async function wa(req,env){
     ];
     for(const row of defaults)await env.DB.prepare("INSERT OR IGNORE INTO wa_automations(id,name,keywords_json,match_type,action,response_text,enabled,priority) VALUES(?,?,?,?,?,?,?,?)").bind(...row).run();
     const rules=(await env.DB.prepare("SELECT * FROM wa_automations WHERE enabled=1 ORDER BY priority DESC,created_at ASC").all()).results||[];
-    const normalized=text.toLowerCase().replace(/\\s+/g," ").trim();
+    const normalized=text.toLowerCase().replace(/\s+/g," ").trim();
     const matched=rules.find(rule=>(dec(rule.keywords_json)||[]).some(keyword=>{
      const key=String(keyword||"").toLowerCase().trim();if(!key)return false;
      return rule.match_type==="contains"?normalized.includes(key):normalized===key;
@@ -825,7 +825,7 @@ export default {async fetch(req,env){
   await env.DB.prepare("INSERT INTO wa_automations(id,name,keywords_json,match_type,action,response_text,enabled,priority) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,keywords_json=excluded.keywords_json,match_type=excluded.match_type,action=excluded.action,response_text=excluded.response_text,enabled=excluded.enabled,priority=excluded.priority,updated_at=datetime('now')").bind(id,name,JSON.stringify(keywords),matchType,action,responseText,enabled,priority).run();
   return j({ok:true,id});
  }
- const automationMatch=p.match(/^\\/api\\/admin\\/whatsapp\\/automations\\/([^/]+)$/);
+ const automationMatch=p.match(/^\/api\/admin\/whatsapp\/automations\/([^/]+)$/);
  if(automationMatch&&req.method==="PATCH"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_automations(id TEXT PRIMARY KEY,name TEXT NOT NULL,keywords_json TEXT NOT NULL,match_type TEXT NOT NULL DEFAULT 'exact',action TEXT NOT NULL,response_text TEXT DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,priority INTEGER NOT NULL DEFAULT 10,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   const id=decodeURIComponent(automationMatch[1]),b=await req.json();
