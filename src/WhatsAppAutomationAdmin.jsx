@@ -8,7 +8,29 @@ const node=(type)=>({id:uid(),type,data:{text:type==="message"?"Hello! How can w
 const ports=n=>n.type==="condition"?["yes","no"]:["menu","buttons"].includes(n.type)?(n.data.labels||[]).map((_,i)=>"choice_"+(i+1)):["wait","collect"].includes(n.type)?["reply","timeout"]:["next"];
 const portName=(n,k)=>k==="yes"?"YES":k==="no"?"NO":k==="reply"?"Reply":k==="timeout"?"Timeout":k==="next"?"Next":n.data.labels[Number(k.split("_")[1])-1]||k;
 const starter=()=>{const a=node("message"),b=node("menu"),c=node("catalog"),d=node("handover"),e=node("end");a.data.text="Welcome! What would you like to do today?";a.outputs.next=b.id;b.outputs.choice_1=c.id;b.outputs.choice_2=d.id;b.outputs.choice_3=d.id;c.outputs.next=e.id;d.outputs.next=e.id;return {version:2,startNodeId:a.id,nodes:[a,b,c,d,e]};};
-const graphOf=r=>{if(r?.workflow&&!Array.isArray(r.workflow)&&Array.isArray(r.workflow.nodes))return r.workflow;const old=Array.isArray(r?.workflow)?r.workflow:[];if(!old.length)return starter();const ns=old.map(x=>({id:x.id||uid(),type:x.type==="menu"?"menu":x.type||"message",data:{...x,labels:String(x.button_labels||"").split(",").map(s=>s.trim()).filter(Boolean)},outputs:{}}));ns.forEach((n,i)=>{const nx=ns[i+1]?.id;if(n.type==="condition"){if(nx){n.outputs.yes=nx;n.outputs.no=nx}}else ports(n).forEach(k=>{if(nx)n.outputs[k]=nx})});return {version:2,startNodeId:ns[0]?.id,nodes:ns};};
+const graphOf=r=>{
+ if(r?.workflow&&!Array.isArray(r.workflow)&&Array.isArray(r.workflow.nodes))return r.workflow;
+ const old=Array.isArray(r?.workflow)?r.workflow:[];if(!old.length)return starter();
+ const base=old.map(x=>({id:x.id||uid(),type:x.type==="buttons"?"buttons":x.type==="menu"?"menu":x.type||"message",data:{...x,condition:x.condition_operator||"contains",value:x.condition_value||"",labels:String(x.button_labels||"").split(",").map(s=>s.trim()).filter(Boolean)},outputs:{}}));
+ const extra=[];
+ base.forEach((n,i)=>{
+  const src=old[i],next=base[i+1]?.id;
+  if(n.type==="condition"){
+   for(const [port,key] of [["yes","yes_text"],["no","no_text"]]){
+    const text=String(src[key]||"").trim();
+    if(text){const branch={id:uid(),type:"message",data:{text},outputs:{}};if(next)branch.outputs.next=next;extra.push(branch);n.outputs[port]=branch.id;}
+    else if(next)n.outputs[port]=next;
+   }
+  }else if(n.type==="buttons"||n.type==="menu"){
+   (n.data.labels||[]).forEach((label,j)=>{
+    const text=String(src.branch_replies?.[label]||"").trim();
+    if(text){const branch={id:uid(),type:"message",data:{text},outputs:{}};if(next)branch.outputs.next=next;extra.push(branch);n.outputs["choice_"+(j+1)]=branch.id;}
+    else if(next)n.outputs["choice_"+(j+1)]=next;
+   });
+  }else if(next)n.outputs.next=next;
+ });
+ return {version:2,startNodeId:base[0]?.id,nodes:[...base,...extra]};
+};
 export default function WhatsAppAutomationAdmin({api,notify}){
  const [rules,R]=useState([]),[flows,F]=useState([]),[draft,D]=useState({name:"",keywords:"",match_type:"exact",enabled:true,priority:10}),[graph,G]=useState(starter()),[selected,S]=useState(""),[editing,E]=useState(""),[loading,L]=useState(false),[saving,V]=useState(false);
  const active=graph.nodes.find(n=>n.id===selected);
