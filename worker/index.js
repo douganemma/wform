@@ -220,7 +220,7 @@ async function wa(req,env){
     try{
      const catalogId=String(env.META_CATALOG_ID||"607437655172327");
      const graphVersion=String(env.WA_GRAPH_VERSION||"v27.0");
-     let catalogUrl="https://graph.facebook.com/"+graphVersion+"/"+encodeURIComponent(catalogId)+"/products?fields=retailer_id,name,description,price,currency,availability,image_url,url&limit=100";
+     let catalogUrl="https://graph.facebook.com/"+graphVersion+"/"+encodeURIComponent(catalogId)+"/products?fields=retailer_id,name,description,price,currency,availability,image_url,url,color,size,material,pattern,gender&limit=100";
      for(let page=0;catalogUrl&&page<5;page++){
       const catalogResponse=await fetch(catalogUrl,{headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN}});
       const catalogData=await catalogResponse.json();
@@ -231,7 +231,7 @@ async function wa(req,env){
     }catch(error){console.error("WFORM_WHATSAPP_CATALOG_READ_ERROR",String(error?.message||error).slice(0,240))}
     // Only use actual Meta retailer IDs for native WhatsApp product cards.
     // W-Form UUIDs are not valid product_retailer_id values.
-    const products=whatsappCatalogProducts.length?whatsappCatalogProducts.filter(x=>x.retailer_id).map(x=>({id:String(x.retailer_id),name:String(x.name||""),description:String(x.description||""),price:x.price??"",currency:x.currency||"GHS",availability:String(x.availability||"in stock").toLowerCase(),category:"",image_url:x.image_url||"",url:x.url||""})):localProducts.filter(x=>x.meta_product_id).map(x=>({...x,id:String(x.meta_product_id),url:""}));
+    const products=whatsappCatalogProducts.length?whatsappCatalogProducts.filter(x=>x.retailer_id).map(x=>({id:String(x.retailer_id),name:String(x.name||""),description:String(x.description||""),price:x.price??"",currency:x.currency||"GHS",availability:String(x.availability||"in stock").toLowerCase(),category:"",color:x.color||"",size:x.size||"",material:x.material||"",pattern:x.pattern||"",gender:x.gender||"",image_url:x.image_url||"",url:x.url||""})):localProducts.filter(x=>x.meta_product_id).map(x=>({...x,id:String(x.meta_product_id),url:""}));
     const profileRow=await env.DB.prepare("SELECT setting_value FROM app_settings WHERE setting_key='whatsapp_business_profile'").first().catch(()=>null);
     const profile=dec(profileRow?.setting_value)||{};
     const history=(await env.DB.prepare("SELECT direction,message_type,body FROM wa_inbox_messages WHERE phone=? ORDER BY created_at DESC,id DESC LIMIT 12").bind(phone).all()).results||[];
@@ -453,7 +453,7 @@ export default {async fetch(req,env){
  }if(p==="/feeds/meta-products.csv"&&req.method==="GET"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE,name TEXT NOT NULL,description TEXT DEFAULT '',price REAL NOT NULL,currency TEXT NOT NULL DEFAULT 'GHS',image_url TEXT NOT NULL,category TEXT DEFAULT '',brand TEXT DEFAULT '',availability TEXT NOT NULL DEFAULT 'in stock',status TEXT NOT NULL DEFAULT 'published',meta_product_id TEXT,meta_sync_status TEXT DEFAULT 'pending',meta_sync_error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();try{await env.DB.prepare("ALTER TABLE products ADD COLUMN color TEXT DEFAULT ''").run()}catch{}try{await env.DB.prepare("ALTER TABLE products ADD COLUMN size TEXT DEFAULT ''").run()}catch{}try{await env.DB.prepare("ALTER TABLE products ADD COLUMN material TEXT DEFAULT ''").run()}catch{}try{await env.DB.prepare("ALTER TABLE products ADD COLUMN pattern TEXT DEFAULT ''").run()}catch{}try{await env.DB.prepare("ALTER TABLE products ADD COLUMN gender TEXT DEFAULT ''").run()}catch{}
   try{await env.DB.prepare("ALTER TABLE products ADD COLUMN images_json TEXT DEFAULT '[]'").run()}catch{}
-  const products=(await env.DB.prepare("SELECT id,name,description,price,currency,image_url,images_json,category,brand,availability,slug FROM products WHERE status='published' ORDER BY name COLLATE NOCASE").all()).results||[];
+  const products=(await env.DB.prepare("SELECT id,name,description,price,currency,image_url,images_json,category,brand,color,size,material,pattern,gender,availability,slug FROM products WHERE status='published' ORDER BY name COLLATE NOCASE").all()).results||[];
   let displayPhone=String(env.WA_DISPLAY_PHONE_NUMBER||"").replace(/[^0-9]/g,"");
   if(!displayPhone&&env.WA_PHONE_NUMBER_ID&&env.WA_ACCESS_TOKEN){
    try{
