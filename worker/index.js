@@ -973,12 +973,12 @@ export default {async fetch(req,env){
   if(action==="workflow"&&!workflow.length)return j({error:"Add at least one workflow step."},400);
   if(!Array.isArray(workflow)&&(!workflow.nodes.some(n=>n.id===workflow.startNodeId)||workflow.nodes.length>100))return j({error:"Choose a valid start node and keep the workflow under 100 nodes."},400);
   if(!Array.isArray(workflow)){const nodeIds=new Set(workflow.nodes.map(n=>n.id));if(workflow.nodes.some(n=>Object.values(n.outputs||{}).some(target=>target&&!nodeIds.has(target))))return j({error:"A connection points to a missing node."},400);}
-  if(workflow.some(n=>n.type==="flow"&&!n.flow_id))return j({error:"Choose a published Flow for every Flow step."},400);
-  if(workflow.some(n=>n.type==="condition"&&!n.condition_value.trim()))return j({error:"Enter match text for every condition block."},400);
-  if(workflow.some(n=>["buttons","menu"].includes(n.type)&&!n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).length))return j({error:"Add at least one option to every button or menu block."},400);
-  if(workflow.some(n=>n.type==="buttons"&&n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).length>3))return j({error:"Quick-reply buttons support up to three options."},400);
-  if(workflow.some(n=>n.type==="menu"&&n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).length>10))return j({error:"List menus support up to ten options."},400);
-  if(workflow.some(n=>["buttons","menu"].includes(n.type)&&n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).some(label=>!String(n.branch_replies[label]||"").trim())))return j({error:"Add a separate branch reply for every option."},400);
+  if(Array.isArray(workflow)&&workflow.some(n=>n.type==="flow"&&!n.flow_id))return j({error:"Choose a published Flow for every Flow step."},400);
+  if(Array.isArray(workflow)&&workflow.some(n=>n.type==="condition"&&!n.condition_value.trim()))return j({error:"Enter match text for every condition block."},400);
+  if(Array.isArray(workflow)&&workflow.some(n=>["buttons","menu"].includes(n.type)&&!n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).length))return j({error:"Add at least one option to every button or menu block."},400);
+  if(Array.isArray(workflow)&&workflow.some(n=>n.type==="buttons"&&n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).length>3))return j({error:"Quick-reply buttons support up to three options."},400);
+  if(Array.isArray(workflow)&&workflow.some(n=>n.type==="menu"&&n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).length>10))return j({error:"List menus support up to ten options."},400);
+  if(Array.isArray(workflow)&&workflow.some(n=>["buttons","menu"].includes(n.type)&&n.button_labels.split(",").map(x=>x.trim()).filter(Boolean).some(label=>!String(n.branch_replies[label]||"").trim())))return j({error:"Add a separate branch reply for every option."},400);
   await env.DB.prepare("INSERT INTO wa_automations(id,name,keywords_json,match_type,action,response_text,enabled,priority,workflow_json) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,keywords_json=excluded.keywords_json,match_type=excluded.match_type,action=excluded.action,response_text=excluded.response_text,enabled=excluded.enabled,priority=excluded.priority,workflow_json=excluded.workflow_json,updated_at=datetime('now')").bind(id,name,JSON.stringify(keywords),matchType,action,responseText,enabled,priority,JSON.stringify(workflow)).run();
   return j({ok:true,id});
  }
