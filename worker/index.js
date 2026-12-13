@@ -226,7 +226,7 @@ async function wa(req,env){
   const aiPaused=Number(threadAIState?.ai_paused||0)===1;
   const humanHandover=/^(human|agent|real person|speak to (a )?person|talk to (a )?human|customer service)$/i.test(text);
   // Keyword automations run before AI so explicit shop/help rules always win.
-  if(m.type==="text"&&text&&!isActiveForm&&!explicitFormCommand&&!humanHandover){
+  if(text&&!isActiveForm&&!explicitFormCommand&&!humanHandover){
    try{
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_automations(id TEXT PRIMARY KEY,name TEXT NOT NULL,keywords_json TEXT NOT NULL,match_type TEXT NOT NULL DEFAULT 'exact',action TEXT NOT NULL,response_text TEXT DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,priority INTEGER NOT NULL DEFAULT 10,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
     try{await env.DB.prepare("ALTER TABLE wa_automations ADD COLUMN workflow_json TEXT DEFAULT '[]'").run()}catch{}
@@ -238,10 +238,14 @@ async function wa(req,env){
     for(const row of defaults)await env.DB.prepare("INSERT OR IGNORE INTO wa_automations(id,name,keywords_json,match_type,action,response_text,enabled,priority) VALUES(?,?,?,?,?,?,?,?)").bind(...row).run();
     const rules=(await env.DB.prepare("SELECT * FROM wa_automations WHERE enabled=1 ORDER BY priority DESC,created_at ASC").all()).results||[];
     const normalized=text.toLowerCase().replace(/\s+/g," ").trim();
-    const matched=rules.find(rule=>(dec(rule.keywords_json)||[]).some(keyword=>{
-     const key=String(keyword||"").toLowerCase().trim();if(!key)return false;
-     return rule.match_type==="contains"?normalized.includes(key):normalized===key;
-    }));
+    const matched=rules.find(rule=>{
+     const savedGraph=dec(rule.workflow_json)||[];
+     if(!Array.isArray(savedGraph)&&savedGraph.triggerType==="any_message")return true;
+     return (dec(rule.keywords_json)||[]).some(keyword=>{
+      const key=String(keyword||"").toLowerCase().trim();if(!key)return false;
+      return rule.match_type==="contains"?normalized.includes(key):normalized===key;
+     });
+    });
     if(matched){
      if(matched.action==="workflow"){
       const steps=dec(matched.workflow_json)||[];
@@ -968,8 +972,8 @@ export default {async fetch(req,env){
   const action=["catalog","text","menu","handover","workflow"].includes(b.action)?b.action:"text";
   const responseText=String(b.response_text||"").trim().slice(0,4096),enabled=b.enabled===false?0:1,priority=Math.min(1000,Math.max(0,Number(b.priority)||0));
   const allowedNodeTypes=["message","media","template","flow","catalog","handover","condition","buttons","menu","wait","collect","tag","delay","end"];
-  const workflow=Array.isArray(b.workflow)?b.workflow.slice(0,20).map(n=>({id:String(n.id||uid()).slice(0,80),type:["message","flow","catalog","handover","condition","buttons","menu"].includes(n.type)?n.type:"message",text:String(n.text||"").slice(0,4096),flow_id:String(n.flow_id||"").slice(0,128),screen_id:String(n.screen_id||"ORDER_DETAILS").slice(0,60),condition_operator:["contains","equals","not_contains"].includes(n.condition_operator)?n.condition_operator:"contains",condition_value:String(n.condition_value||"").slice(0,200),yes_text:String(n.yes_text||"").slice(0,4096),no_text:String(n.no_text||"").slice(0,4096),button_labels:String(n.button_labels||"").slice(0,250),branch_replies:Object.fromEntries(Object.entries(n.branch_replies&&typeof n.branch_replies==="object"?n.branch_replies:{}).slice(0,10).map(([key,value])=>[String(key).slice(0,24),String(value||"").slice(0,4096)]))})):b.workflow&&typeof b.workflow==="object"&&Array.isArray(b.workflow.nodes)?{version:2,startNodeId:String(b.workflow.startNodeId||"").slice(0,80),nodes:b.workflow.nodes.slice(0,100).map(n=>({id:String(n.id||uid()).slice(0,80),type:allowedNodeTypes.includes(n.type)?n.type:"message",data:n.data&&typeof n.data==="object"?n.data:{},outputs:n.outputs&&typeof n.outputs==="object"?Object.fromEntries(Object.entries(n.outputs).slice(0,12).map(([k,v])=>[String(k).slice(0,40),String(v||"").slice(0,80)])):{}}))}:[];
-  if(!name||!keywords.length)return j({error:"Enter a rule name and at least one keyword."},400);
+  const workflow=Array.isArray(b.workflow)?b.workflow.slice(0,20).map(n=>({id:String(n.id||uid()).slice(0,80),type:["message","flow","catalog","handover","condition","buttons","menu"].includes(n.type)?n.type:"message",text:String(n.text||"").slice(0,4096),flow_id:String(n.flow_id||"").slice(0,128),screen_id:String(n.screen_id||"ORDER_DETAILS").slice(0,60),condition_operator:["contains","equals","not_contains"].includes(n.condition_operator)?n.condition_operator:"contains",condition_value:String(n.condition_value||"").slice(0,200),yes_text:String(n.yes_text||"").slice(0,4096),no_text:String(n.no_text||"").slice(0,4096),button_labels:String(n.button_labels||"").slice(0,250),branch_replies:Object.fromEntries(Object.entries(n.branch_replies&&typeof n.branch_replies==="object"?n.branch_replies:{}).slice(0,10).map(([key,value])=>[String(key).slice(0,24),String(value||"").slice(0,4096)]))})):b.workflow&&typeof b.workflow==="object"&&Array.isArray(b.workflow.nodes)?{version:2,triggerType:["keyword","any_message"].includes(b.workflow.triggerType)?b.workflow.triggerType:"keyword",startNodeId:String(b.workflow.startNodeId||"").slice(0,80),nodes:b.workflow.nodes.slice(0,100).map(n=>({id:String(n.id||uid()).slice(0,80),type:allowedNodeTypes.includes(n.type)?n.type:"message",data:n.data&&typeof n.data==="object"?n.data:{},outputs:n.outputs&&typeof n.outputs==="object"?Object.fromEntries(Object.entries(n.outputs).slice(0,12).map(([k,v])=>[String(k).slice(0,40),String(v||"").slice(0,80)])):{}}))}:[];
+  if(!name||(!keywords.length&&!(workflow&&!Array.isArray(workflow)&&workflow.triggerType==="any_message")))return j({error:"Enter a rule name and trigger keywords, or choose Any incoming message."},400);
   if(action==="workflow"&&(Array.isArray(workflow)?!workflow.length:!workflow.nodes?.length))return j({error:"Add at least one workflow step."},400);
   if(!Array.isArray(workflow)&&(!workflow.nodes.some(n=>n.id===workflow.startNodeId)||workflow.nodes.length>100))return j({error:"Choose a valid start node and keep the workflow under 100 nodes."},400);
   if(!Array.isArray(workflow)){const nodeIds=new Set(workflow.nodes.map(n=>n.id));if(workflow.nodes.some(n=>Object.values(n.outputs||{}).some(target=>target&&!nodeIds.has(target))))return j({error:"A connection points to a missing node."},400);}
