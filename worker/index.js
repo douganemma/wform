@@ -693,6 +693,12 @@ export default {async fetch(req,env){
   return j((await env.DB.prepare("SELECT o.*,p.image_url FROM whatsapp_orders o LEFT JOIN products p ON p.id=o.product_id ORDER BY o.created_at DESC LIMIT 1000").all()).results||[]);
  }
  const orderRoute=p.match(/^\/api\/admin\/orders\/([^/]+)$/);
+ if(orderRoute&&req.method==="DELETE"){
+  const id=decodeURIComponent(orderRoute[1]);
+  const result=await env.DB.prepare("DELETE FROM whatsapp_orders WHERE id=?").bind(id).run();
+  if(!result.meta.changes)return j({error:"Order not found."},404);
+  return j({ok:true,deleted:true,id});
+ }
  if(orderRoute&&req.method==="PATCH"){
   const body=await req.json(),status=String(body.status||"");
   if(!["new","confirmed","processing","completed","cancelled"].includes(status))return j({error:"Choose a valid order status."},400);
