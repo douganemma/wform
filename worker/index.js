@@ -160,6 +160,7 @@ async function wa(req,env){
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_automations(id TEXT PRIMARY KEY,name TEXT NOT NULL,keywords_json TEXT NOT NULL,match_type TEXT NOT NULL DEFAULT 'exact',action TEXT NOT NULL,response_text TEXT DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,priority INTEGER NOT NULL DEFAULT 10,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
     const defaults=[
      ["default-shop-catalog","Shop catalogue",JSON.stringify(["shop","catalog","catalogue","products","all products","show products"]),"exact","catalog","Here are our available products. Tap a product to view details and add it to your WhatsApp cart.",1,100],
+   ["default-order-help","Order help",JSON.stringify(["order","checkout","place an order"]),"exact","text","To place an order, send SHOP, add the products you want to your WhatsApp cart, then send your order. Our team will contact you to confirm delivery and payment.",1,80],
      ["default-help-menu","Help menu",JSON.stringify(["help","menu"]),"exact","menu","Welcome! Choose how we can help you today.",1,50]
     ];
     for(const row of defaults)await env.DB.prepare("INSERT OR IGNORE INTO wa_automations(id,name,keywords_json,match_type,action,response_text,enabled,priority) VALUES(?,?,?,?,?,?,?,?)").bind(...row).run();
@@ -181,8 +182,12 @@ async function wa(req,env){
       }
       const available=items.filter(x=>x.retailer_id&&String(x.availability||"in stock").toLowerCase()!=="out of stock").slice(0,30);
       if(available.length){
-       const body=String(matched.response_text||"Here are our available products. Tap an item to view it and add it to your WhatsApp cart.").slice(0,1024);
-       payload={type:"interactive",interactive:{type:"product_list",header:{type:"text",text:"Our product catalogue"},body:{text:body},action:{catalog_id:catalogId,sections:[{title:"Available products",product_items:available.map(x=>({product_retailer_id:String(x.retailer_id)}))}]}}};
+       const body=(String(matched.response_text||"Here are our available products. Tap a product to view details and add it to your WhatsApp cart.")+"\\n\\nBrowse the full catalogue: https://wa.me/c/233530471054").slice(0,1024);
+       if(available.length>=2&&available.length<=10){
+        payload={type:"interactive",interactive:{type:"carousel",body:{text:body},action:{cards:available.map((item,index)=>({card_index:index,type:"product",action:{catalog_id:catalogId,product_retailer_id:String(item.retailer_id)}}))}}};
+       }else{
+        payload={type:"interactive",interactive:{type:"product_list",header:{type:"text",text:"Our product catalogue"},body:{text:body},action:{catalog_id:catalogId,sections:[{title:"Available products",product_items:available.map(x=>({product_retailer_id:String(x.retailer_id)}))}]}}};
+       }
        logText="SHOP catalogue: "+available.length+" products sent.";
       }else{
        const body="Browse our full WhatsApp catalogue here: https://wa.me/c/233530471054";
@@ -191,7 +196,7 @@ async function wa(req,env){
       kind="interactive";
      }else if(matched.action==="menu"){
       const body=String(matched.response_text||"How can we help you?").slice(0,1024);
-      payload={type:"interactive",interactive:{type:"button",body:{text:body},action:{buttons:[{type:"reply",reply:{id:"auto_shop",title:"Shop products"}},{type:"reply",reply:{id:"auto_order",title:"Place an order"}},{type:"reply",reply:{id:"auto_human",title:"Talk to us"}}]}}};
+      payload={type:"interactive",interactive:{type:"button",body:{text:body},action:{buttons:[{type:"reply",reply:{id:"shop",title:"Shop products"}},{type:"reply",reply:{id:"order",title:"Place an order"}},{type:"reply",reply:{id:"human",title:"Talk to us"}}]}}};
       logText=body;kind="interactive";
      }else{
       const body=String(matched.response_text||"Thank you for your message. Our team will assist you shortly.").slice(0,4096);
@@ -808,6 +813,7 @@ export default {async fetch(req,env){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_automations(id TEXT PRIMARY KEY,name TEXT NOT NULL,keywords_json TEXT NOT NULL,match_type TEXT NOT NULL DEFAULT 'exact',action TEXT NOT NULL,response_text TEXT DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,priority INTEGER NOT NULL DEFAULT 10,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   const defaults=[
    ["default-shop-catalog","Shop catalogue",JSON.stringify(["shop","catalog","catalogue","products","all products","show products"]),"exact","catalog","Here are our available products. Tap a product to view details and add it to your WhatsApp cart.",1,100],
+   ["default-order-help","Order help",JSON.stringify(["order","checkout","place an order"]),"exact","text","To place an order, send SHOP, add the products you want to your WhatsApp cart, then send your order. Our team will contact you to confirm delivery and payment.",1,80],
    ["default-help-menu","Help menu",JSON.stringify(["help","menu"]),"exact","menu","Welcome! Choose how we can help you today.",1,50]
   ];
   for(const row of defaults)await env.DB.prepare("INSERT OR IGNORE INTO wa_automations(id,name,keywords_json,match_type,action,response_text,enabled,priority) VALUES(?,?,?,?,?,?,?,?)").bind(...row).run();
