@@ -57,6 +57,7 @@ async function wa(req,env){
  }
  if(!messageValues.length)return new Response("EVENT_RECEIVED");
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_inbox_messages(id TEXT PRIMARY KEY,phone TEXT NOT NULL,direction TEXT NOT NULL,message_type TEXT DEFAULT 'text',message_id TEXT UNIQUE,body TEXT DEFAULT '',status TEXT DEFAULT 'sent',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_automation_waits(phone TEXT PRIMARY KEY,branches_json TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
  try{await env.DB.prepare("ALTER TABLE wa_inbox_messages ADD COLUMN status TEXT DEFAULT 'sent'").run()}catch{}
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_delivery_events(id TEXT PRIMARY KEY,message_id TEXT NOT NULL,status TEXT NOT NULL,recipient_id TEXT,event_timestamp TEXT,error_json TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
@@ -149,6 +150,18 @@ async function wa(req,env){
    await env.DB.prepare("UPDATE wa_inbox_threads SET updated_at=datetime('now') WHERE phone=?").bind(phone).run();
    continue;
   }
+  // A tap on an automation button/list row resumes only that option's saved branch.
+  if(m.type==="interactive"&&interactive?.id){
+   const waiting=await env.DB.prepare("SELECT branches_json FROM wa_automation_waits WHERE phone=? AND created_at>=datetime('now','-1 day')").bind(phone).first().catch(()=>null);
+   const branches=dec(waiting?.branches_json)||{};
+   const branchText=String(branches[interactive.id]||"").trim();
+   if(waiting&&Object.prototype.hasOwnProperty.call(branches,interactive.id)){
+    await env.DB.prepare("DELETE FROM wa_automation_waits WHERE phone=?").bind(phone).run();
+    if(branchText){const sent=await send(env,phone,{type:"text",text:{body:branchText.slice(0,4096)}});await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out','text',?,?)").bind(uid(),phone,sent?.messages?.[0]?.id||null,branchText).run();await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,?,?,?,?)").bind(uid(),phone,"text",branchText,sent?.messages?.[0]?.id||null).run();}
+    await env.DB.prepare("UPDATE wa_inbox_threads SET updated_at=datetime('now') WHERE phone=?").bind(phone).run();
+    continue;
+   }
+  }
   // Keep explicit registration commands and an in-progress form conversation on the existing form flow.
   const explicitFormCommand=/^(forms|start(?:\\s+[a-z0-9-]+)?|register)$/i.test(text);
   let activeFormConversation=null;
@@ -193,12 +206,19 @@ async function wa(req,env){
          const matched=operator==="equals"?incoming===needle:operator==="not_contains"?!incoming.includes(needle):incoming.includes(needle);
          const body=String(matched?step.yes_text:step.no_text||"").trim();if(!body)continue;
          payload={type:"text",text:{body:body.slice(0,4096)}};logText=(matched?"YES branch: ":"NO branch: ")+body;
-        }else if(step.type==="buttons"){
-         const labels=String(step.button_labels||"").split(",").map(x=>x.trim()).filter(Boolean).slice(0,3);
+        }else if(step.type==="buttons"||step.type==="menu"){
+         const labels=String(step.button_labels||"").split(",").map(x=>x.trim()).filter(Boolean).slice(0,step.type==="menu"?10:3);
          if(!labels.length)continue;
          const body=String(step.text||"Choose an option.").trim().slice(0,1024);
-         payload={type:"interactive",interactive:{type:"button",body:{text:body},action:{buttons:labels.map((label,index)=>({type:"reply",reply:{id:"workflow_choice_"+(index+1),title:label.slice(0,20)}}))}}};
-         kind="interactive";logText=body+" ["+labels.join(" / ")+"]";
+         const branchMap={};
+         const choices=labels.map((label,index)=>{const id="workflow_choice_"+(index+1);branchMap[id]=String(step.branch_replies?.[label]||"").trim();return {id,title:label.slice(0,step.type==="menu"?24:20)};});
+         if(step.type==="menu"){
+          payload={type:"interactive",interactive:{type:"list",body:{text:body},action:{button:"Choose",sections:[{title:"Options",rows:choices}]}}};
+         }else{
+          payload={type:"interactive",interactive:{type:"button",body:{text:body},action:{buttons:choices.map(choice=>({type:"reply",reply:{id:choice.id,title:choice.title}}))}}};
+         }
+         await env.DB.prepare("INSERT INTO wa_automation_waits(phone,branches_json,created_at) VALUES(?,?,datetime('now')) ON CONFLICT(phone) DO UPDATE SET branches_json=excluded.branches_json,created_at=datetime('now')").bind(phone,JSON.stringify(branchMap)).run();
+         kind=step.type==="menu"?"interactive_list":"interactive";logText=body+" ["+labels.join(" / ")+"]";
         }else if(step.type==="flow"){
          const flowId=String(step.flow_id||"");
          if(!flowId||!env.WA_ACCESS_TOKEN||!env.WA_PHONE_NUMBER_ID)continue;
@@ -222,6 +242,7 @@ async function wa(req,env){
         const sent=await send(env,phone,payload),outboundId=sent?.messages?.[0]?.id||null;
         await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out',?,?,?)").bind(uid(),phone,kind,outboundId,logText).run();
         await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,?,?,?,?)").bind(uid(),phone,kind,logText,outboundId).run();
+        if(step.type==="buttons"||step.type==="menu")break;
        }catch(stepError){console.error("WFORM_AUTOMATION_STEP_ERROR",String(stepError?.message||stepError).slice(0,240))}
       }
       await env.DB.prepare("UPDATE wa_inbox_threads SET updated_at=datetime('now') WHERE phone=?").bind(phone).run();
