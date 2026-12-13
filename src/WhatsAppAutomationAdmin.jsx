@@ -1,5 +1,5 @@
 import React,{useEffect,useState} from "react";
-import {Zap,Plus,Save,Trash2,RefreshCw,ShoppingBag,MessageSquare,ToggleLeft,ToggleRight,Info,GripVertical,Workflow,ClipboardList,ArrowDown,ChevronUp,ChevronDown} from "lucide-react";
+import {Zap,Plus,Save,Trash2,RefreshCw,ShoppingBag,MessageSquare,ToggleLeft,ToggleRight,Info,GripVertical,Workflow,ClipboardList,ArrowDown,ChevronUp,ChevronDown,GitBranch,MousePointerClick} from "lucide-react";
 
 const emptyRule={name:"",keywords:"",match_type:"exact",action:"workflow",response_text:"",workflow:[],enabled:true,priority:10};
 const actionLabels={catalog:"Show product catalogue",text:"Send a text reply",menu:"Send a button menu",handover:"Hand over to a person",workflow:"Run visual workflow"};
@@ -7,9 +7,11 @@ const blockTypes=[
  {type:"message",label:"Send message",description:"Send a WhatsApp text message",icon:MessageSquare},
  {type:"flow",label:"WhatsApp Flow",description:"Open an interactive form inside WhatsApp",icon:ClipboardList},
  {type:"catalog",label:"Product catalogue",description:"Share your WhatsApp product catalogue",icon:ShoppingBag},
- {type:"handover",label:"Human handover",description:"Pause AI and alert your team",icon:Workflow}
+ {type:"handover",label:"Human handover",description:"Pause AI and alert your team",icon:Workflow},
+ {type:"condition",label:"Condition / branch",description:"Choose a YES or NO response based on the customer message",icon:GitBranch},
+ {type:"buttons",label:"Quick-reply buttons",description:"Send up to three WhatsApp reply buttons",icon:MousePointerClick}
 ];
-const makeNode=type=>({id:"node-"+Date.now()+"-"+Math.random().toString(36).slice(2,7),type,text:type==="message"?"Hello! How can we help you today?":type==="flow"?"Complete this form to place your order.":"",flow_id:"",screen_id:"ORDER_DETAILS"});
+const makeNode=type=>({id:"node-"+Date.now()+"-"+Math.random().toString(36).slice(2,7),type,text:type==="message"?"Hello! How can we help you today?":type==="flow"?"Complete this form to place your order.":type==="buttons"?"Choose an option:":"",flow_id:"",screen_id:"ORDER_DETAILS",condition_operator:"contains",condition_value:"order",yes_text:"Great! Let's help you place an order.",no_text:"Tell me what you would like help with.",button_labels:"Shop now,Place an order,Talk to us"});
 export default function WhatsAppAutomationAdmin({api,notify}){
  const [rules,setRules]=useState([]),[flows,setFlows]=useState([]),[loading,setLoading]=useState(false),[saving,setSaving]=useState(false);
  const [draft,setDraft]=useState(emptyRule),[editing,setEditing]=useState(""),[dragging,setDragging]=useState("");
@@ -50,6 +52,8 @@ export default function WhatsAppAutomationAdmin({api,notify}){
       {node.type==="flow"&&<div className="grid two"><label className="label">Published WhatsApp Flow<select value={node.flow_id} onChange={e=>updateNode(node.id,{flow_id:e.target.value})}><option value="">Choose a published Flow</option>{flows.map(f=><option key={f.id} value={f.id}>{f.name}</option>)}</select>{!flows.length&&<small>Create and publish a Flow in the WhatsApp Flows section first.</small>}</label><label className="label">Starting screen ID<input value={node.screen_id||"ORDER_DETAILS"} onChange={e=>updateNode(node.id,{screen_id:e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g,"")})}/></label><label className="label" style={{gridColumn:"1/-1"}}>Message above the Flow<textarea rows="2" maxLength={1024} value={node.text} onChange={e=>updateNode(node.id,{text:e.target.value})}/></label></div>}
       {node.type==="catalog"&&<p className="muted tiny">Sends the live WhatsApp product catalogue.</p>}
       {node.type==="handover"&&<p className="muted tiny">Pauses AI replies for this customer so your team can take over.</p>}
+      {node.type==="condition"&&<div className="grid two"><label className="label">Condition<select value={node.condition_operator||"contains"} onChange={e=>updateNode(node.id,{condition_operator:e.target.value})}><option value="contains">Message contains</option><option value="equals">Message equals</option><option value="not_contains">Message does not contain</option></select></label><label className="label">Match text<input value={node.condition_value||""} onChange={e=>updateNode(node.id,{condition_value:e.target.value})} placeholder="order"/></label><label className="label">YES branch · matched<textarea rows="2" maxLength={4096} value={node.yes_text||""} onChange={e=>updateNode(node.id,{yes_text:e.target.value})} placeholder="Message when the condition matches"/></label><label className="label">NO branch · not matched<textarea rows="2" maxLength={4096} value={node.no_text||""} onChange={e=>updateNode(node.id,{no_text:e.target.value})} placeholder="Message when it does not match"/></label></div>}
+      {node.type==="buttons"&&<><label className="label">Button message<textarea rows="2" maxLength={1024} value={node.text} onChange={e=>updateNode(node.id,{text:e.target.value})} placeholder="Choose an option"/></label><label className="label">Button labels <small>Separate labels with commas. WhatsApp allows up to three.</small><input value={node.button_labels||""} onChange={e=>updateNode(node.id,{button_labels:e.target.value})} placeholder="Shop now,Place an order,Talk to us"/></label></>}
      </article>{index<draft.workflow.length-1&&<div className="workflow-connector"><ArrowDown size={18}/></div>}</React.Fragment>})}
      {draft.workflow.length>0&&<div className="workflow-connector"><ArrowDown size={18}/><span>End</span></div>}
     </div>
