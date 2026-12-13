@@ -159,6 +159,7 @@ async function wa(req,env){
   if(m.type==="text"&&text&&!isActiveForm&&!explicitFormCommand&&!humanHandover){
    try{
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_automations(id TEXT PRIMARY KEY,name TEXT NOT NULL,keywords_json TEXT NOT NULL,match_type TEXT NOT NULL DEFAULT 'exact',action TEXT NOT NULL,response_text TEXT DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,priority INTEGER NOT NULL DEFAULT 10,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+    try{await env.DB.prepare("ALTER TABLE wa_automations ADD COLUMN workflow_json TEXT DEFAULT '[]'").run()}catch{}
     const defaults=[
      ["default-shop-catalog","Shop catalogue",JSON.stringify(["shop","catalog","catalogue","products","all products","show products"]),"exact","catalog","Here are our available products. Tap a product to view details and add it to your WhatsApp cart.",1,100],
    ["default-order-help","Order help",JSON.stringify(["order","checkout","place an order"]),"exact","text","To place an order, send SHOP, add the products you want to your WhatsApp cart, then send your order. Our team will contact you to confirm delivery and payment.",1,80],
@@ -172,6 +173,42 @@ async function wa(req,env){
      return rule.match_type==="contains"?normalized.includes(key):normalized===key;
     }));
     if(matched){
+     if(matched.action==="workflow"){
+      const steps=dec(matched.workflow_json)||[];
+      for(const step of steps){
+       try{
+        let payload=null,kind="text",logText="";
+        if(step.type==="message"){
+         const body=String(step.text||"").trim();if(!body)continue;
+         payload={type:"text",text:{body:body.slice(0,4096)}};logText=body;
+        }else if(step.type==="flow"){
+         const flowId=String(step.flow_id||"");
+         if(!flowId||!env.WA_ACCESS_TOKEN||!env.WA_PHONE_NUMBER_ID)continue;
+         const check=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+encodeURIComponent(flowId)+"?fields=id,name,status",{headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN}});
+         const flow=await check.json();if(!check.ok||flow.status!=="PUBLISHED")throw Error("Selected WhatsApp Flow is not published");
+         const screenId=String(step.screen_id||"ORDER_DETAILS"),flowToken=uid(),flowPayload={screen:screenId};
+         if(screenId==="ORDER_DETAILS"){
+          const products=(await env.DB.prepare("SELECT id,name,price,currency FROM products WHERE status='published' AND availability<>'out of stock' ORDER BY name COLLATE NOCASE LIMIT 100").all()).results||[];
+          if(!products.length)throw Error("No published products are available for the order Flow");
+          flowPayload.data={phone,flow_id:flowId,flow_token:flowToken,products:products.map(x=>({id:String(x.id),title:String(x.name).slice(0,30),description:(String(x.currency||"GHS").toUpperCase()+" "+Number(x.price).toFixed(2)).slice(0,80)}))};
+         }
+         payload={type:"interactive",interactive:{type:"flow",header:{type:"text",text:"Place your order"},body:{text:String(step.text||"Complete this form to continue.").slice(0,1024)},footer:{text:"Lawrencia · Patoako"},action:{name:"flow",parameters:{flow_message_version:"3",flow_token:flowToken,flow_id:flowId,flow_cta:"Continue",flow_action:"navigate",flow_action_payload:flowPayload}}}};
+         kind="interactive_flow";logText=String(step.text||"WhatsApp Flow");
+        }else if(step.type==="catalog"){
+         payload={type:"text",text:{body:"Browse our WhatsApp product catalogue: https://wa.me/c/233530471054"}};logText="Shared WhatsApp product catalogue.";
+        }else if(step.type==="handover"){
+         await env.DB.prepare("UPDATE wa_inbox_threads SET ai_paused=1,updated_at=datetime('now') WHERE phone=?").bind(phone).run();
+         payload={type:"text",text:{body:String(step.text||"A member of our team will assist you shortly.").slice(0,4096)}};logText=String(step.text||"Human handover");
+        }
+        if(!payload)continue;
+        const sent=await send(env,phone,payload),outboundId=sent?.messages?.[0]?.id||null;
+        await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out',?,?,?)").bind(uid(),phone,kind,outboundId,logText).run();
+        await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,?,?,?,?)").bind(uid(),phone,kind,logText,outboundId).run();
+       }catch(stepError){console.error("WFORM_AUTOMATION_STEP_ERROR",String(stepError?.message||stepError).slice(0,240))}
+      }
+      await env.DB.prepare("UPDATE wa_inbox_threads SET updated_at=datetime('now') WHERE phone=?").bind(phone).run();
+      continue;
+     }
      let payload=null,logText="",kind="text";
      if(matched.action==="catalog"){
       const catalogId=String(env.META_CATALOG_ID||"607437655172327"),graphVersion=String(env.WA_GRAPH_VERSION||"v27.0");
@@ -819,6 +856,7 @@ export default {async fetch(req,env){
  }
  if(p==="/api/admin/whatsapp/automations"&&req.method==="GET"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_automations(id TEXT PRIMARY KEY,name TEXT NOT NULL,keywords_json TEXT NOT NULL,match_type TEXT NOT NULL DEFAULT 'exact',action TEXT NOT NULL,response_text TEXT DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,priority INTEGER NOT NULL DEFAULT 10,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  try{await env.DB.prepare("ALTER TABLE wa_automations ADD COLUMN workflow_json TEXT DEFAULT '[]'").run()}catch{}
   const defaults=[
    ["default-shop-catalog","Shop catalogue",JSON.stringify(["shop","catalog","catalogue","products","all products","show products"]),"exact","catalog","Here are our available products. Tap a product to view details and add it to your WhatsApp cart.",1,100],
    ["default-order-help","Order help",JSON.stringify(["order","checkout","place an order"]),"exact","text","To place an order, send SHOP, add the products you want to your WhatsApp cart, then send your order. Our team will contact you to confirm delivery and payment.",1,80],
@@ -826,17 +864,21 @@ export default {async fetch(req,env){
   ];
   for(const row of defaults)await env.DB.prepare("INSERT OR IGNORE INTO wa_automations(id,name,keywords_json,match_type,action,response_text,enabled,priority) VALUES(?,?,?,?,?,?,?,?)").bind(...row).run();
   const rows=(await env.DB.prepare("SELECT * FROM wa_automations ORDER BY priority DESC,created_at ASC").all()).results||[];
-  return j(rows.map(x=>({...x,keywords:dec(x.keywords_json)||[],enabled:!!x.enabled})));
+  return j(rows.map(x=>({...x,keywords:dec(x.keywords_json)||[],workflow:dec(x.workflow_json)||[],enabled:!!x.enabled})));
  }
  if(p==="/api/admin/whatsapp/automations"&&req.method==="POST"){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_automations(id TEXT PRIMARY KEY,name TEXT NOT NULL,keywords_json TEXT NOT NULL,match_type TEXT NOT NULL DEFAULT 'exact',action TEXT NOT NULL,response_text TEXT DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,priority INTEGER NOT NULL DEFAULT 10,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
   const b=await req.json(),id=String(b.id||uid()),name=String(b.name||"").trim().slice(0,100);
   const keywords=[...new Set((Array.isArray(b.keywords)?b.keywords:String(b.keywords||"").split(",")).map(x=>String(x).trim().toLowerCase()).filter(Boolean))].slice(0,30);
   const matchType=["exact","contains"].includes(b.match_type)?b.match_type:"exact";
-  const action=["catalog","text","menu","handover"].includes(b.action)?b.action:"text";
+  try{await env.DB.prepare("ALTER TABLE wa_automations ADD COLUMN workflow_json TEXT DEFAULT '[]'").run()}catch{}
+  const action=["catalog","text","menu","handover","workflow"].includes(b.action)?b.action:"text";
   const responseText=String(b.response_text||"").trim().slice(0,4096),enabled=b.enabled===false?0:1,priority=Math.min(1000,Math.max(0,Number(b.priority)||0));
+  const workflow=Array.isArray(b.workflow)?b.workflow.slice(0,20).map(n=>({id:String(n.id||uid()).slice(0,80),type:["message","flow","catalog","handover"].includes(n.type)?n.type:"message",text:String(n.text||"").slice(0,n.type==="flow"?1024:4096),flow_id:String(n.flow_id||"").slice(0,128),screen_id:String(n.screen_id||"ORDER_DETAILS").slice(0,60)})):[];
   if(!name||!keywords.length)return j({error:"Enter a rule name and at least one keyword."},400);
-  await env.DB.prepare("INSERT INTO wa_automations(id,name,keywords_json,match_type,action,response_text,enabled,priority) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,keywords_json=excluded.keywords_json,match_type=excluded.match_type,action=excluded.action,response_text=excluded.response_text,enabled=excluded.enabled,priority=excluded.priority,updated_at=datetime('now')").bind(id,name,JSON.stringify(keywords),matchType,action,responseText,enabled,priority).run();
+  if(action==="workflow"&&!workflow.length)return j({error:"Add at least one workflow step."},400);
+  if(workflow.some(n=>n.type==="flow"&&!n.flow_id))return j({error:"Choose a published Flow for every Flow step."},400);
+  await env.DB.prepare("INSERT INTO wa_automations(id,name,keywords_json,match_type,action,response_text,enabled,priority,workflow_json) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,keywords_json=excluded.keywords_json,match_type=excluded.match_type,action=excluded.action,response_text=excluded.response_text,enabled=excluded.enabled,priority=excluded.priority,workflow_json=excluded.workflow_json,updated_at=datetime('now')").bind(id,name,JSON.stringify(keywords),matchType,action,responseText,enabled,priority,JSON.stringify(workflow)).run();
   return j({ok:true,id});
  }
  const automationMatch=p.match(/^\/api\/admin\/whatsapp\/automations\/([^/]+)$/);
