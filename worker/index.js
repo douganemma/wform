@@ -95,7 +95,30 @@ async function wa(req,env){
     if(n.type==="message"){body=String(d.text||"").slice(0,4096);if(body)payload={type:"text",text:{body}};}
     else if(n.type==="media"){const url=String(d.media_url||"").trim(),mt=["image","video","document"].includes(d.media_type)?d.media_type:"image";if(url){payload={type:mt,[mt]:{link:url,...(d.text?{caption:String(d.text).slice(0,1024)}:{})}};body=String(d.text||url);kind=mt;}}
     else if(n.type==="template"){if(d.template_name){payload={type:"template",template:{name:String(d.template_name),language:{code:String(d.language||"en_US")}}};body="Template: "+d.template_name;kind="template";}}
-    else if(n.type==="catalog"){body="Browse our WhatsApp product catalogue: https://wa.me/c/233530471054";payload={type:"text",text:{body}};}
+    else if(n.type==="catalog"){
+     const catalogId=String(env.META_CATALOG_ID||"607437655172327"),graphVersion=String(env.WA_GRAPH_VERSION||"v27.0");
+     let products=[],pageUrl="https://graph.facebook.com/"+graphVersion+"/"+encodeURIComponent(catalogId)+"/products?fields=retailer_id,name,availability&limit=100",pageCount=0;
+     while(pageUrl&&pageCount++<100){
+      const response=await fetch(pageUrl,{headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN}}),result=await response.json();
+      if(!response.ok)throw Error(result.error?.message||"Meta catalogue could not be loaded");
+      products.push(...(result.data||[]).filter(item=>item.retailer_id));
+      pageUrl=result.paging?.next||"";
+     }
+     if(pageUrl)throw Error("The catalogue is too large to finish loading safely. Please try again.");
+     if(!products.length){body="There are no products available in the WhatsApp catalogue.";payload={type:"text",text:{body}};}
+     else{
+      const intro=String(d.text||"Here are all the products in our catalogue. Tap a product to view details and add it to your WhatsApp cart.").slice(0,1024);
+      const batches=[];for(let i=0;i<products.length;i+=10)batches.push(products.slice(i,i+10));
+      for(let batchIndex=0;batchIndex<batches.length;batchIndex++){
+       const batch=batches[batchIndex],messageBody=(batches.length>1?intro+" (Products "+(batchIndex*10+1)+"–"+(batchIndex*10+batch.length)+" of "+products.length+")":intro).slice(0,1024);
+       const interactive=batch.length===1?{type:"product",body:{text:messageBody},action:{catalog_id:catalogId,product_retailer_id:String(batch[0].retailer_id)}}:{type:"carousel",body:{text:messageBody},action:{cards:batch.map((item,index)=>({card_index:index,type:"product",action:{catalog_id:catalogId,product_retailer_id:String(item.retailer_id)}}))}};
+       const sent=await send(env,phone,{type:"interactive",interactive}),mid=sent?.messages?.[0]?.id||null,logBody="Catalogue products "+(batchIndex*10+1)+"–"+(batchIndex*10+batch.length)+" of "+products.length;
+       await env.DB.prepare("INSERT OR IGNORE INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out','interactive',?,?)").bind(uid(),phone,mid,logBody).run();
+       await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,?,?,?,?)").bind(uid(),phone,"interactive",logBody,mid).run();
+      }
+      body="Sent all "+products.length+" catalogue products in "+batches.length+" WhatsApp product message(s).";payload=null;
+     }
+    }
     else if(n.type==="handover"){await env.DB.prepare("UPDATE wa_inbox_threads SET ai_paused=1,updated_at=datetime('now') WHERE phone=?").bind(phone).run();body=String(d.text||"A team member will assist you shortly.");payload={type:"text",text:{body}};}
     else if(n.type==="tag"){const tag=String(d.tag||"").trim();if(tag){await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_contacts(id TEXT PRIMARY KEY,phone TEXT NOT NULL UNIQUE,name TEXT DEFAULT '',labels TEXT DEFAULT '',notes TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();await env.DB.prepare("INSERT OR IGNORE INTO wa_contacts(id,phone,name,labels) VALUES(?,?,?,'')").bind(uid(),phone,"").run();const contact=await env.DB.prepare("SELECT labels FROM wa_contacts WHERE phone=?").bind(phone).first();const labels=[...new Set(String(contact?.labels||"").split(",").map(x=>x.trim()).filter(Boolean).concat(tag))].join(", ");await env.DB.prepare("UPDATE wa_contacts SET labels=?,updated_at=datetime('now') WHERE phone=?").bind(labels,phone).run();} }
     else if(n.type==="condition"){const v=String(incomingText||"").toLowerCase().trim(),needle=String(d.value||"").toLowerCase().trim(),op=d.condition||"contains",yes=op==="equals"?v===needle:op==="not_contains"?!v.includes(needle):v.includes(needle);next=out[yes?"yes":"no"]||"";current=next;continue;}
