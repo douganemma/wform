@@ -102,7 +102,7 @@ async function wa(req,env){
     else if(n.type==="buttons"||n.type==="menu"){
      const labels=(Array.isArray(d.labels)?d.labels:[]).map(x=>String(x).trim()).filter(Boolean).slice(0,n.type==="menu"?10:3);if(!labels.length)break;
      const choices=labels.map((label,i)=>({id:"vas_"+automationId.slice(0,10)+"_"+n.id.slice(-8)+"_"+(i+1),title:label.slice(0,n.type==="menu"?24:20)}));
-     const body=String(d.text||"Choose an option.").slice(0,1024);
+     body=String(d.text||"Choose an option.").slice(0,1024);
      payload=n.type==="menu"?{type:"interactive",interactive:{type:"list",body:{text:body},action:{button:"Choose",sections:[{title:"Options",rows:choices}]}}}:{type:"interactive",interactive:{type:"button",body:{text:body},action:{buttons:choices.map(c=>({type:"reply",reply:{id:c.id,title:c.title}}))}}};
      const branchMap={__graph:true,automation_id:automationId,node_id:n.id,outputs:out,choices:Object.fromEntries(choices.map((c,i)=>[c.id,{target:out["choice_"+(i+1)]||"",label:labels[i]}]))};
      await env.DB.prepare("INSERT INTO wa_automation_waits(phone,branches_json,created_at) VALUES(?,?,datetime('now')) ON CONFLICT(phone) DO UPDATE SET branches_json=excluded.branches_json,created_at=datetime('now')").bind(phone,JSON.stringify(branchMap)).run();
