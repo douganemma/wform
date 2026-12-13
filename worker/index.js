@@ -35,6 +35,7 @@ function questionPayload(field,prompt){
  return canSkip?{type:"interactive",interactive:{type:"button",body:{text:prompt},action:{buttons:[{type:"reply",reply:{id:"skip_question",title:"Skip"}}]}}}:{type:"text",text:{body:prompt}};
 }
 const send=async(env,to,payload)=>{if(!env.WA_PHONE_NUMBER_ID||!env.WA_ACCESS_TOKEN)throw Error("WhatsApp credentials not configured");const r=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.WA_PHONE_NUMBER_ID+"/messages",{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN,"content-type":"application/json"},body:JSON.stringify({messaging_product:"whatsapp",to,...payload})});const d=await r.json();if(!r.ok)throw Error(d.error?.message||"WhatsApp API error");return d};
+const markThreadRead=async(env,phone)=>{const unread=(await env.DB.prepare("SELECT message_id FROM wa_inbox_messages WHERE phone=? AND direction='in' AND message_id IS NOT NULL AND created_at>(SELECT COALESCE(last_read_at,'1970-01-01 00:00:00') FROM wa_inbox_threads WHERE phone=?) ORDER BY created_at ASC").bind(phone,phone).all()).results||[];for(const row of unread){try{const response=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.WA_PHONE_NUMBER_ID+"/messages",{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN,"content-type":"application/json"},body:JSON.stringify({messaging_product:"whatsapp",status:"read",message_id:row.message_id})});if(!response.ok){const error=await response.json().catch(()=>({}));console.error("WFORM_WHATSAPP_READ_RECEIPT_ERROR",String(error.error?.message||"Meta rejected read receipt").slice(0,200));}}catch(error){console.error("WFORM_WHATSAPP_READ_RECEIPT_ERROR",String(error?.message||error).slice(0,200));}}await env.DB.prepare("UPDATE wa_inbox_threads SET last_read_at=datetime('now') WHERE phone=?").bind(phone).run();};
 async function signature(req,raw,secret){const h=req.headers.get("x-hub-signature-256")||"";if(!secret||!h.startsWith("sha256="))return false;const k=await crypto.subtle.importKey("raw",new TextEncoder().encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]),d=new Uint8Array(await crypto.subtle.sign("HMAC",k,new TextEncoder().encode(raw))),hex=[...d].map(x=>x.toString(16).padStart(2,"0")).join("");return hex===h.slice(7)}
 async function wa(req,env){
  const u=new URL(req.url);
@@ -783,7 +784,7 @@ export default {async fetch(req,env){
   await env.DB.prepare("ALTER TABLE wa_inbox_threads ADD COLUMN ai_paused INTEGER NOT NULL DEFAULT 0").run().catch(()=>{});
   const conversation=await env.DB.prepare("SELECT phone id,phone wa_id,display_name contact_name,COALESCE(ai_paused,0) ai_paused,'WhatsApp' form_title,'new' state FROM wa_inbox_threads WHERE phone=?").bind(phone).first();
   if(!conversation)return j({error:"Conversation not found"},404);
-  await env.DB.prepare("UPDATE wa_inbox_threads SET last_read_at=datetime('now') WHERE phone=?").bind(phone).run();
+  await markThreadRead(env,phone);
   const rows=await env.DB.prepare("SELECT id,direction,message_type,body,created_at,message_id FROM wa_inbox_messages WHERE phone=? ORDER BY created_at ASC,id ASC").bind(phone).all();
   return j({conversation,messages:rows.results||[]});
  }
@@ -802,6 +803,7 @@ export default {async fetch(req,env){
    whatsappPayload={type:"text",text:{body}};
   }
   try{
+   await markThreadRead(env,phone);
    const result=await send(env,phone,whatsappPayload),messageId=result?.messages?.[0]?.id||null;
    await env.DB.prepare("INSERT INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,?,'out',?,?,?)").bind(uid(),phone,messageType,messageId,messageBody).run();
    await env.DB.prepare("UPDATE wa_inbox_threads SET updated_at=datetime('now') WHERE phone=?").bind(phone).run();
