@@ -158,6 +158,11 @@ async function wa(req,env){
   if(m.type==="text"&&text&&!isActiveForm&&!explicitFormCommand&&!humanHandover){
    try{
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_automations(id TEXT PRIMARY KEY,name TEXT NOT NULL,keywords_json TEXT NOT NULL,match_type TEXT NOT NULL DEFAULT 'exact',action TEXT NOT NULL,response_text TEXT DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,priority INTEGER NOT NULL DEFAULT 10,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+    const defaults=[
+     ["default-shop-catalog","Shop catalogue",JSON.stringify(["shop","catalog","catalogue","products","all products","show products"]),"exact","catalog","Here are our available products. Tap a product to view details and add it to your WhatsApp cart.",1,100],
+     ["default-help-menu","Help menu",JSON.stringify(["help","menu"]),"exact","menu","Welcome! Choose how we can help you today.",1,50]
+    ];
+    for(const row of defaults)await env.DB.prepare("INSERT OR IGNORE INTO wa_automations(id,name,keywords_json,match_type,action,response_text,enabled,priority) VALUES(?,?,?,?,?,?,?,?)").bind(...row).run();
     const rules=(await env.DB.prepare("SELECT * FROM wa_automations WHERE enabled=1 ORDER BY priority DESC,created_at ASC").all()).results||[];
     const normalized=text.toLowerCase().replace(/\\s+/g," ").trim();
     const matched=rules.find(rule=>(dec(rule.keywords_json)||[]).some(keyword=>{
