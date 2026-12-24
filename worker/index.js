@@ -34,7 +34,7 @@ function questionPayload(field,prompt){
  }
  return canSkip?{type:"interactive",interactive:{type:"button",body:{text:prompt},action:{buttons:[{type:"reply",reply:{id:"skip_question",title:"Skip"}}]}}}:{type:"text",text:{body:prompt}};
 }
-const send=async(env,to,payload)=>{if(!env.WA_PHONE_NUMBER_ID||!env.WA_ACCESS_TOKEN)throw Error("WhatsApp credentials not configured");const r=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.WA_PHONE_NUMBER_ID+"/messages",{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN,"content-type":"application/json"},body:JSON.stringify({messaging_product:"whatsapp",to,...payload})});const d=await r.json();if(!r.ok)throw Error(d.error?.message||"WhatsApp API error");return d};
+const send=async(env,to,payload)=>{if(!env.WA_PHONE_NUMBER_ID||!env.WA_ACCESS_TOKEN)throw Error("WhatsApp credentials not configured");const r=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.WA_PHONE_NUMBER_ID+"/messages",{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN,"content-type":"application/json"},body:JSON.stringify({messaging_product:"whatsapp",to,...payload})});const d=await r.json();if(!r.ok){const meta=d.error||{},error=new Error(meta.error_user_msg||meta.message||"WhatsApp API error");error.meta_code=meta.code??null;error.meta_subcode=meta.error_subcode??null;error.meta_details=meta.error_data?.details||null;error.meta_user_title=meta.error_user_title||null;error.fbtrace_id=meta.fbtrace_id||null;throw error;}return d};
 const markThreadRead=async(env,phone)=>{const unread=(await env.DB.prepare("SELECT message_id FROM wa_inbox_messages WHERE phone=? AND direction='in' AND message_id IS NOT NULL AND created_at>=(SELECT COALESCE(last_read_at,'1970-01-01 00:00:00') FROM wa_inbox_threads WHERE phone=?) ORDER BY created_at ASC").bind(phone,phone).all()).results||[];for(const row of unread){try{const response=await fetch("https://graph.facebook.com/"+(env.WA_GRAPH_VERSION||"v27.0")+"/"+env.WA_PHONE_NUMBER_ID+"/messages",{method:"POST",headers:{authorization:"Bearer "+env.WA_ACCESS_TOKEN,"content-type":"application/json"},body:JSON.stringify({messaging_product:"whatsapp",status:"read",message_id:row.message_id})});if(!response.ok){const error=await response.json().catch(()=>({}));console.error("WFORM_WHATSAPP_READ_RECEIPT_ERROR",String(error.error?.message||"Meta rejected read receipt").slice(0,200));}}catch(error){console.error("WFORM_WHATSAPP_READ_RECEIPT_ERROR",String(error?.message||error).slice(0,200));}}await env.DB.prepare("UPDATE wa_inbox_threads SET last_read_at=datetime('now') WHERE phone=?").bind(phone).run();};
 async function signature(req,raw,secret){const h=req.headers.get("x-hub-signature-256")||"";if(!secret||!h.startsWith("sha256="))return false;const k=await crypto.subtle.importKey("raw",new TextEncoder().encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]),d=new Uint8Array(await crypto.subtle.sign("HMAC",k,new TextEncoder().encode(raw))),hex=[...d].map(x=>x.toString(16).padStart(2,"0")).join("");return hex===h.slice(7)}
 async function wa(req,env){
@@ -910,16 +910,35 @@ export default {async fetch(req,env){
   const phone=decodeURIComponent(directSendMatch[1]),thread=await env.DB.prepare("SELECT phone FROM wa_inbox_threads WHERE phone=?").bind(phone).first();
   if(!thread)return j({error:"Conversation not found."},404);
   const b=await req.json(),body=String(b.body||"").trim(),category=String(b.category||"").toLowerCase();
-  if(category!=="utility")return j({error:"Direct Send currently supports utility messages only."},400);
-  if(b.opt_in!==true)return j({error:"Confirm that the customer opted in to utility updates."},400);
-  if(!body||body.length>4096)return j({error:"Enter a utility message between 1 and 4096 characters."},400);
+  if(category!=="utility")return j({error:"Meta Direct Send currently supports Utility messages only. Use an approved template for other categories."},400);
+  if(b.opt_in!==true)return j({error:"Confirm that the customer opted in to relevant WhatsApp business updates."},400);
+  if(!body||body.length>1024)return j({error:"Direct Send text must contain between 1 and 1,024 characters."},400);
   try{
+   // Meta Direct Send uses the normal Cloud API /messages endpoint plus category=utility.
+   // Meta must enable Direct Send for this WABA; W-Form cannot activate account eligibility.
    const result=await send(env,phone,{recipient_type:"individual",type:"text",text:{body},category:"utility"}),messageId=result?.messages?.[0]?.id||null;
+   if(!messageId)throw Error("Meta did not return a WhatsApp message ID. The send was not recorded as accepted.");
    await env.DB.prepare("INSERT INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,? ,'out','text',?,?)").bind(uid(),phone,messageId,body).run();
    await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,? ,'direct_utility',?,?)").bind(uid(),phone,body,messageId).run();
    await env.DB.prepare("UPDATE wa_inbox_threads SET updated_at=datetime('now') WHERE phone=?").bind(phone).run();
-   return j({ok:true,message_id:messageId,category:"utility",direct_send:true});
-  }catch(error){console.error("WFORM_WHATSAPP_DIRECT_SEND_ERROR",String(error?.message||error));return j({error:String(error?.message||"WhatsApp Direct Send was rejected.")},502)}
+   return j({ok:true,message_id:messageId,category:"utility",direct_send:true,accepted:true});
+  }catch(error){
+   console.error("WFORM_WHATSAPP_DIRECT_SEND_ERROR",JSON.stringify({code:error?.meta_code??null,subcode:error?.meta_subcode??null,error:String(error?.message||error).slice(0,300),fbtrace_id:error?.fbtrace_id||null}));
+   const code=Number(error?.meta_code)||null,details=String(error?.meta_details||""),raw=String(error?.message||"WhatsApp Direct Send was rejected.");
+   let message=raw;
+   if(code===100&&/direct send|category|isn't enabled|not enabled/i.test(details+" "+raw)){
+    message="Meta has not enabled Utility Direct Send for this WhatsApp Business Account. Open WhatsApp Manager → Overview and check the Direct Send eligibility notice. W-Form cannot enable this feature on Meta's behalf. Until the account is eligible, send an approved Utility template instead.";
+   }else if(code===131070){
+    message="Meta blocked this conversation because another app currently controls the thread. This is a conversation-routing ownership issue, not the Direct Send category setting. The current owner must pass/release the thread, or W-Form must be configured as an eligible messaging partner. Direct Send cannot override thread ownership.";
+   }else if(code===131047){
+    message="Meta says this recipient is outside the 24-hour customer-service window. Direct Send may not be enabled for this WABA or this request was not accepted as Direct Send. Check the Direct Send eligibility notice in WhatsApp Manager → Overview; otherwise use an approved Utility template.";
+   }else if(code===131064){
+    message="Meta has temporarily limited Utility Direct Send because of category-misclassification enforcement. Stop sending messages through Direct Send unless they are strictly transactional Utility updates, and use approved templates where appropriate.";
+   }else if(details){
+    message=raw+" ("+details+")";
+   }
+   return j({error:message,meta_code:code,meta_details:details||null,fbtrace_id:error?.fbtrace_id||null},502);
+  }
  }
  const carouselMatch=p.match(/^\/api\/admin\/whatsapp\/inbox\/([^/]+)\/carousel$/);
  if(carouselMatch&&req.method==="POST"){
