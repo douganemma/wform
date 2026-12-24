@@ -903,6 +903,24 @@ export default {async fetch(req,env){
   await env.DB.prepare("INSERT INTO wa_inbox_threads(phone,display_name) VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET display_name=CASE WHEN excluded.display_name<>'' THEN excluded.display_name ELSE wa_inbox_threads.display_name END,updated_at=datetime('now')").bind(phone,name).run();
   return j({ok:true,id:phone,wa_id:phone,contact_name:name,form_title:"WhatsApp",state:"new"});
  }
+ const directSendMatch=p.match(/^\/api\/admin\/whatsapp\/inbox\/([^/]+)\/direct-send$/);
+ if(directSendMatch&&req.method==="POST"){
+  await ensureInbox();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS wa_outbound_log(id TEXT PRIMARY KEY,phone TEXT NOT NULL,message_type TEXT NOT NULL,body TEXT,meta_message_id TEXT,status TEXT DEFAULT 'accepted',created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+  const phone=decodeURIComponent(directSendMatch[1]),thread=await env.DB.prepare("SELECT phone FROM wa_inbox_threads WHERE phone=?").bind(phone).first();
+  if(!thread)return j({error:"Conversation not found."},404);
+  const b=await req.json(),body=String(b.body||"").trim(),category=String(b.category||"").toLowerCase();
+  if(category!=="utility")return j({error:"Direct Send currently supports utility messages only."},400);
+  if(b.opt_in!==true)return j({error:"Confirm that the customer opted in to utility updates."},400);
+  if(!body||body.length>4096)return j({error:"Enter a utility message between 1 and 4096 characters."},400);
+  try{
+   const result=await send(env,phone,{recipient_type:"individual",type:"text",text:{body},category:"utility"}),messageId=result?.messages?.[0]?.id||null;
+   await env.DB.prepare("INSERT INTO wa_inbox_messages(id,phone,direction,message_type,message_id,body) VALUES(?,? ,'out','text',?,?)").bind(uid(),phone,messageId,body).run();
+   await env.DB.prepare("INSERT INTO wa_outbound_log(id,phone,message_type,body,meta_message_id) VALUES(?,? ,'direct_utility',?,?)").bind(uid(),phone,body,messageId).run();
+   await env.DB.prepare("UPDATE wa_inbox_threads SET updated_at=datetime('now') WHERE phone=?").bind(phone).run();
+   return j({ok:true,message_id:messageId,category:"utility",direct_send:true});
+  }catch(error){console.error("WFORM_WHATSAPP_DIRECT_SEND_ERROR",String(error?.message||error));return j({error:String(error?.message||"WhatsApp Direct Send was rejected.")},502)}
+ }
  const carouselMatch=p.match(/^\/api\/admin\/whatsapp\/inbox\/([^/]+)\/carousel$/);
  if(carouselMatch&&req.method==="POST"){
   await ensureInbox();
